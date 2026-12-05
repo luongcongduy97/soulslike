@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { Engine } from '@/core/Engine';
 import { AssetLoader } from '@/core/AssetLoader';
+import { PhysicsWorld } from '@/physics/PhysicsWorld';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -40,6 +41,7 @@ function createGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
 const engine = await Engine.create();
 const assets = await AssetLoader.create(engine.renderer);
 const { scene, camera, renderer } = engine;
+const physics = await PhysicsWorld.create(scene);
 
 scene.background = new THREE.Color(FOG_COLOR);
 scene.fog = new THREE.FogExp2(FOG_COLOR, 0.035);
@@ -78,6 +80,15 @@ hero.castShadow = true;
 
 scene.add(sun, ambient, torch, ground, hero);
 
+physics.createGroundCollider(60, 60);
+physics.createStaticBox(new THREE.Vector3(16, 3, 1), new THREE.Vector3(0, 1.5, -7));
+physics.createStaticBox(new THREE.Vector3(4, 0.3, 6), new THREE.Vector3(-6, 0.9, 0), new THREE.Euler(-0.35, 0, 0));
+for (let i = 0; i < 6; i++) {
+  const height = (i + 1) * 0.3;
+  physics.createStaticBox(new THREE.Vector3(3, height, 1), new THREE.Vector3(6, height / 2, 4 - i));
+}
+physics.createStaticBox(new THREE.Vector3(3, 1.8, 4), new THREE.Vector3(6, 0.9, -3.5));
+
 // const gltf = await assets.loadGLTF('/models/hero.glb');
 // scene.remove(hero);
 // scene.add(gltf.scene);
@@ -85,14 +96,17 @@ scene.add(sun, ambient, torch, ground, hero);
 // albedo.wrapS = albedo.wrapT = THREE.RepeatWrapping;
 // albedo.repeat.set(30, 30);
 // (ground.material as THREE.MeshStandardMaterial).map = albedo;
+// gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) physics.createTrimeshFromMesh(o); });
 
 engine.update = (dt) => {
+  physics.step(dt);
   hero.rotation.y += dt * 0.5;
 };
 
 engine.start();
 
 import.meta.hot?.dispose(() => {
+  physics.dispose();
   assets.dispose();
   engine.dispose();
 });
