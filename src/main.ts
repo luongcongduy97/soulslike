@@ -6,6 +6,10 @@ import { PhysicsWorld } from '@/physics/PhysicsWorld';
 import { CharacterController } from '@/character/CharacterController';
 import { LockOnSystem } from '@/camera/LockOnSystem';
 import { ThirdPersonCamera } from '@/camera/ThirdPersonCamera';
+import { CombatController } from '@/combat/CombatController';
+import { HitboxVisualizer } from '@/combat/HitboxVisualizer';
+import { TrainingDummy } from '@/entities/TrainingDummy';
+import { CombatHud } from '@/ui/CombatHud';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -109,15 +113,52 @@ const thirdPerson = new ThirdPersonCamera(camera, { target: hero, physics, input
 const character = new CharacterController(physics, input, thirdPerson, hero, { spawn, lockOn });
 thirdPerson.snap();
 
-const dummyMaterial = new THREE.MeshStandardMaterial({ color: 0x7a3b2e, roughness: 0.8 });
-const dummyGeometry = new THREE.CapsuleGeometry(0.4, 1.2, 8, 16);
-for (const [id, x, z] of [['dummy-a', 3.5, -4.5], ['dummy-b', -5, -5.5], ['dummy-c', 0, -10]] as const) {
-  const dummy = new THREE.Mesh(dummyGeometry, dummyMaterial);
-  dummy.position.set(x, 1, z);
-  dummy.castShadow = true;
-  scene.add(dummy);
-  lockOn.register({ id, object: dummy, lockOffset: new THREE.Vector3(0, 0.3, 0) });
-}
+const combat = new CombatController(physics, character);
+character.motionOverride = combat.motion;
+const hud = new CombatHud();
+const hitbox = new HitboxVisualizer(scene, combat, hero);
+const aimPoint = new THREE.Vector3();
+
+const offCombatEvents = combat.onEvent((e) => {
+  switch (e.type) {
+    case 'attackStarted':
+      hud.log(`attack ${e.step.id}`);
+      break;
+    case 'dodgeStarted':
+      hud.log(e.backstep ? 'backstep' : 'roll');
+      break;
+    case 'hit':
+      hud.log(`${e.step.id} -> ${e.target.id} -${e.result.applied.toFixed(0)}${e.result.staggered ? ' STAGGER' : ''}${e.result.killed ? ' KILLED' : ''}`);
+      break;
+    case 'damaged':
+      hud.flashDamage();
+      hud.log(`took ${e.amount.toFixed(0)} from ${e.source.id}${e.result.staggered ? ' (STAGGERED)' : ''}`);
+      break;
+    case 'dodgedAttack':
+      hud.log(`I-FRAMES: dodged ${e.source.id}`);
+      break;
+    case 'staminaDenied':
+      hud.log(`no stamina for ${e.action}`);
+      break;
+    case 'died':
+      hud.log('YOU DIED (press O to revive)');
+      break;
+    default:
+      break;
+  }
+});
+
+// dummy-c stands behind the back wall to demonstrate the line-of-sight block.
+const dummies = (
+  [['dummy-a', 3.5, -4.5], ['dummy-b', -5, -5.5], ['dummy-c', 0, -10]] as const
+).map(([id, x, z]) => {
+  const dummy = new TrainingDummy(physics, scene, id, new THREE.Vector3(x, 1, z));
+  lockOn.register(dummy);
+  combat.register(dummy);
+  dummy.onDied = () => lockOn.unregister(dummy.id);
+  dummy.onRespawned = () => lockOn.register(dummy);
+  return dummy;
+});
 
 const hasLineOfSight = (from: THREE.Vector3, to: THREE.Vector3): boolean => physics.hasLineOfSight(from, to);
 
@@ -126,8 +167,23 @@ reticle.style.cssText =
   'position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid #e8c36a;border-radius:50%;box-shadow:0 0 8px #e8c36a;pointer-events:none;display:none';
 const hint = document.createElement('div');
 hint.style.cssText = 'position:fixed;left:12px;bottom:12px;color:#c9c2b2;font:12px/1.5 monospace;pointer-events:none';
-hint.textContent = 'WASD / arrows move · Shift sprint · Space jump · mouse drag or click-to-lock look (IJKL too) · Q / Tab / middle-click lock-on · Z / X switch target';
+hint.textContent =
+  'WASD / arrows move · Shift sprint · Space dodge · F / left-click light · R / right-click heavy · V jump · click-to-lock look (IJKL too) · Q / Tab / middle-click lock-on · Z / X switch target · P test hit · O revive';
 document.body.append(reticle, hint);
+
+const onDebugKey = (e: KeyboardEvent): void => {
+  if (e.code === 'KeyO') combat.reset();
+  if (e.code !== 'KeyP') return;
+  const source = dummies[0];
+  if (!source) return;
+  hud.log('incoming hit in 0.6s...');
+  setTimeout(() => {
+    const dir = new THREE.Vector3(character.position.x - source.position.x, 0, character.position.z - source.position.z);
+    if (dir.lengthSq() > 1e-6) dir.normalize();
+    combat.applyDamage(18, 25, dir, source);
+  }, 600);
+};
+window.addEventListener('keydown', onDebugKey);
 
 // const gltf = await assets.loadGLTF('/models/hero.glb');
 // scene.remove(hero);
@@ -138,12 +194,23 @@ document.body.append(reticle, hint);
 // (ground.material as THREE.MeshStandardMaterial).map = albedo;
 // gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) physics.createTrimeshFromMesh(o); });
 
+let squash = 1;
+
 engine.update = (dt) => {
   if (input.consumePressed('lockOn')) lockOn.toggleLockOn(camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetLeft')) lockOn.cycleTarget(-1, camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetRight')) lockOn.cycleTarget(1, camera, undefined, undefined, hasLineOfSight);
 
-  physics.step(dt, (fixedDt) => character.fixedUpdate(fixedDt));
+  if (input.consumePressed('dodge', 80)) combat.queueAction('dodge');
+  if (input.consumePressed('lightAttack', 80)) combat.queueAction('light');
+  if (input.consumePressed('heavyAttack', 80)) combat.queueAction('heavy');
+  combat.setAimTarget(lockOn.getTargetPoint(aimPoint));
+
+  combat.update(dt);
+  physics.step(dt, (fixedDt) => {
+    combat.fixedUpdate(fixedDt);
+    character.fixedUpdate(fixedDt);
+  });
   character.update(dt, physics.alpha);
   thirdPerson.update(dt);
   lockOn.update(camera, dt, hasLineOfSight);
@@ -151,11 +218,23 @@ engine.update = (dt) => {
   const { indicator } = lockOn;
   reticle.style.display = indicator.visible ? 'block' : 'none';
   reticle.style.transform = `translate(${indicator.x * window.innerWidth}px, ${indicator.y * window.innerHeight}px)`;
+
+  for (const dummy of dummies) dummy.update(dt);
+  hitbox.update();
+  hud.update(combat, dt);
+
+  squash += ((combat.state === 'dodge' ? 0.65 : 1) - squash) * Math.min(1, 18 * dt);
+  hero.scale.y = squash;
 };
 
 engine.start();
 
 import.meta.hot?.dispose(() => {
+  window.removeEventListener('keydown', onDebugKey);
+  offCombatEvents();
+  hitbox.dispose();
+  hud.dispose();
+  for (const dummy of dummies) dummy.dispose();
   reticle.remove();
   hint.remove();
   thirdPerson.dispose();

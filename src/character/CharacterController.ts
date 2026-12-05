@@ -1,8 +1,10 @@
 import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
-import type { LockOnSystem } from '@/camera/LockOnSystem';
-import type { InputManager, MoveAxis } from '@/input/InputManager';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
+import type { InputManager, MoveAxis } from '@/input/InputManager';
+import type { LockOnSystem } from '@/camera/LockOnSystem';
+import type { CombatActor, MotionOverride } from '@/combat/CombatTypes';
+import { dampAngle } from '@/utils/math';
 
 export interface CameraBasis {
   getHorizontalForward(out: THREE.Vector3): THREE.Vector3;
@@ -10,6 +12,7 @@ export interface CameraBasis {
 }
 
 export interface CharacterControllerOptions {
+  id?: string;
   spawn?: THREE.Vector3;
   lockOn?: LockOnSystem;
   walkSpeed?: number;
@@ -20,44 +23,45 @@ export interface CharacterControllerOptions {
 
 const HALF_HEIGHT = 0.5;
 const RADIUS = 0.35;
-const CENTER_OFFSET = HALF_HEIGHT + RADIUS;
+const CENTER_OFFSET = 0.85;
 const GROUND_ACCEL = 60;
 const AIR_ACCEL = 15;
-const UP = new THREE.Vector3(0, 1, 0);
+const MOVE_EPSILON_SQ = 0.01;
+const DEG = Math.PI / 180;
 
-export class CharacterController {
+export class CharacterController implements CombatActor {
+  readonly id: string;
   readonly position = new THREE.Vector3();
   readonly velocity = new THREE.Vector3();
+  readonly physicsPosition = new THREE.Vector3();
+  readonly inputDirection = new THREE.Vector3();
+  readonly body: RAPIER.RigidBody;
+  readonly collider: RAPIER.Collider;
+  /** Set to `combat.motion`; while `active`, player input is ignored and this drives movement. */
+  motionOverride: MotionOverride | null = null;
 
   private readonly physics: PhysicsWorld;
   private readonly input: InputManager;
   private readonly basis: CameraBasis;
   private readonly mesh: THREE.Object3D;
   private readonly lockOn: LockOnSystem | undefined;
-  private readonly body: RAPIER.RigidBody;
-  private readonly collider: RAPIER.Collider;
-  private readonly controller: RAPIER.KinematicCharacterController;
-
   private readonly walkSpeed: number;
   private readonly sprintSpeed: number;
   private readonly jumpSpeed: number;
   private readonly turnRate: number;
+  private readonly kcc: RAPIER.KinematicCharacterController;
 
   private readonly previous = new THREE.Vector3();
-  private readonly current = new THREE.Vector3();
-  private readonly planarVelocity = new THREE.Vector3();
+  private readonly horizontal = new THREE.Vector3();
+  private readonly desired = new THREE.Vector3();
   private readonly forward = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
-  private readonly wish = new THREE.Vector3();
-  private readonly delta = new THREE.Vector3();
-  private readonly desired = new THREE.Vector3();
-  private readonly lockPoint = new THREE.Vector3();
+  private readonly tmp = new THREE.Vector3();
   private readonly axis: MoveAxis = { x: 0, y: 0 };
-  private readonly targetRotation = new THREE.Quaternion();
-  private verticalVelocity = 0;
-  private moveYaw = 0;
-  private sprinting = false;
+  private verticalSpeed = 0;
   private grounded = false;
+  private sprinting = false;
+  private yaw: number;
 
   constructor(
     physics: PhysicsWorld,
@@ -71,94 +75,117 @@ export class CharacterController {
     this.basis = basis;
     this.mesh = mesh;
     this.lockOn = options.lockOn;
+    this.id = options.id ?? 'player';
     this.walkSpeed = options.walkSpeed ?? 4;
     this.sprintSpeed = options.sprintSpeed ?? 7;
     this.jumpSpeed = options.jumpSpeed ?? 8;
     this.turnRate = options.turnRate ?? 14;
 
     const spawn = options.spawn ?? new THREE.Vector3();
-    this.current.set(spawn.x, spawn.y + CENTER_OFFSET, spawn.z);
-    this.previous.copy(this.current);
-    this.position.copy(this.current);
-    this.mesh.position.copy(this.current);
-
-    const { world } = physics;
+    const world = physics.world;
     this.body = world.createRigidBody(
-      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(this.current.x, this.current.y, this.current.z),
+      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(spawn.x, spawn.y + CENTER_OFFSET, spawn.z),
     );
     this.collider = world.createCollider(RAPIER.ColliderDesc.capsule(HALF_HEIGHT, RADIUS), this.body);
 
-    this.controller = world.createCharacterController(0.01);
-    this.controller.setUp({ x: 0, y: 1, z: 0 });
-    this.controller.setSlideEnabled(true);
-    this.controller.setMaxSlopeClimbAngle(THREE.MathUtils.degToRad(45));
-    this.controller.setMinSlopeSlideAngle(THREE.MathUtils.degToRad(50));
-    this.controller.enableAutostep(0.4, 0.2, false);
-    this.controller.enableSnapToGround(0.3);
+    this.kcc = world.createCharacterController(0.01);
+    this.kcc.setUp({ x: 0, y: 1, z: 0 });
+    this.kcc.setSlideEnabled(true);
+    this.kcc.setMaxSlopeClimbAngle(45 * DEG);
+    this.kcc.setMinSlopeSlideAngle(50 * DEG);
+    this.kcc.enableAutostep(0.4, 0.2, false);
+    this.kcc.enableSnapToGround(0.3);
+
+    this.physicsPosition.set(spawn.x, spawn.y + CENTER_OFFSET, spawn.z);
+    this.previous.copy(this.physicsPosition);
+    this.position.copy(this.physicsPosition);
+    this.mesh.position.copy(this.position);
+    this.yaw = mesh.rotation.y;
   }
 
-  get isGrounded(): boolean {
-    return this.grounded;
-  }
+  get isGrounded(): boolean { return this.grounded; }
+  get facingYaw(): number { return this.yaw; }
 
   fixedUpdate(dt: number): void {
-    this.input.moveAxis(this.axis);
-    this.basis.getHorizontalForward(this.forward);
-    this.basis.getHorizontalRight(this.right);
+    this.previous.copy(this.physicsPosition);
+    this.readInput();
 
-    this.wish.set(0, 0, 0).addScaledVector(this.forward, this.axis.y).addScaledVector(this.right, this.axis.x);
-    if (this.wish.lengthSq() > 1) this.wish.normalize();
-    const moving = this.wish.lengthSq() > 1e-4;
-    if (moving) this.moveYaw = Math.atan2(this.wish.x, this.wish.z);
-    this.sprinting = moving && this.input.isDown('sprint');
+    const mo = this.motionOverride;
+    const override = mo !== null && mo.active ? mo : null;
+    if (override) this.horizontal.set(override.velocity.x, 0, override.velocity.z);
+    else this.accelerate(dt);
+    this.stepVertical(dt, override === null);
 
-    this.wish.multiplyScalar(this.sprinting ? this.sprintSpeed : this.walkSpeed);
+    this.desired.set(this.horizontal.x * dt, this.verticalSpeed * dt, this.horizontal.z * dt);
+    this.kcc.computeColliderMovement(this.collider, this.desired);
+    const move = this.kcc.computedMovement();
+    this.grounded = this.kcc.computedGrounded();
 
-    this.delta.subVectors(this.wish, this.planarVelocity);
-    const maxChange = (this.grounded ? GROUND_ACCEL : AIR_ACCEL) * dt;
-    const change = this.delta.length();
-    if (change <= maxChange) this.planarVelocity.copy(this.wish);
-    else this.planarVelocity.addScaledVector(this.delta, maxChange / change);
+    if (this.verticalSpeed > 0 && move.y < this.desired.y * 0.5) this.verticalSpeed = 0;
+    if (this.grounded && this.verticalSpeed < 0) this.verticalSpeed = 0;
 
-    if (this.grounded && this.verticalVelocity < 0) this.verticalVelocity = 0;
-    if (this.grounded && this.input.consumePressed('jump')) this.verticalVelocity = this.jumpSpeed;
-    this.verticalVelocity += this.physics.world.gravity.y * dt;
-
-    this.desired.set(this.planarVelocity.x * dt, this.verticalVelocity * dt, this.planarVelocity.z * dt);
-    this.controller.computeColliderMovement(this.collider, this.desired);
-    const movement = this.controller.computedMovement();
-
-    if (this.verticalVelocity > 0 && movement.y < this.desired.y - 1e-4) this.verticalVelocity = 0;
-
-    this.previous.copy(this.current);
-    this.current.x += movement.x;
-    this.current.y += movement.y;
-    this.current.z += movement.z;
-    this.body.setNextKinematicTranslation(this.current);
-
-    this.velocity.set(movement.x, movement.y, movement.z).divideScalar(dt);
-    this.grounded = this.controller.computedGrounded();
+    this.physicsPosition.x += move.x;
+    this.physicsPosition.y += move.y;
+    this.physicsPosition.z += move.z;
+    this.body.setNextKinematicTranslation(this.physicsPosition);
+    this.velocity.set(move.x / dt, move.y / dt, move.z / dt);
   }
 
   update(dt: number, alpha: number): void {
-    this.mesh.position.lerpVectors(this.previous, this.current, alpha);
-    this.position.copy(this.mesh.position);
-    this.targetRotation.setFromAxisAngle(UP, this.facingYaw());
-    this.mesh.quaternion.slerp(this.targetRotation, 1 - Math.exp(-this.turnRate * dt));
+    this.position.lerpVectors(this.previous, this.physicsPosition, alpha);
+    this.mesh.position.copy(this.position);
+
+    const mo = this.motionOverride;
+    if (mo !== null && mo.active) {
+      if (mo.facingYaw !== null) this.yaw = dampAngle(this.yaw, mo.facingYaw, mo.turnRate, dt);
+    } else {
+      const target = this.desiredYaw();
+      if (target !== null) this.yaw = dampAngle(this.yaw, target, this.turnRate, dt);
+    }
+    this.mesh.rotation.y = this.yaw;
   }
 
   dispose(): void {
-    this.physics.world.removeCharacterController(this.controller);
+    this.physics.world.removeCharacterController(this.kcc);
     this.physics.world.removeRigidBody(this.body);
   }
 
-  private facingYaw(): number {
-    const lockPoint = this.lockOn?.getTargetPoint(this.lockPoint);
-    if (lockPoint && !this.sprinting) {
-      const dx = lockPoint.x - this.position.x;
-      const dz = lockPoint.z - this.position.z;
-      if (dx * dx + dz * dz > 1e-4) return Math.atan2(dx, dz);
+  private readInput(): void {
+    this.input.moveAxis(this.axis);
+    this.basis.getHorizontalForward(this.forward);
+    this.basis.getHorizontalRight(this.right);
+    this.inputDirection.set(0, 0, 0)
+      .addScaledVector(this.forward, this.axis.y)
+      .addScaledVector(this.right, this.axis.x);
+    this.inputDirection.y = 0;
+    if (this.inputDirection.lengthSq() > 1) this.inputDirection.normalize();
+    this.sprinting = this.input.isDown('sprint') && this.inputDirection.lengthSq() > MOVE_EPSILON_SQ;
+  }
+
+  private accelerate(dt: number): void {
+    const speed = this.sprinting ? this.sprintSpeed : this.walkSpeed;
+    this.tmp.copy(this.inputDirection).multiplyScalar(speed).sub(this.horizontal);
+    const length = this.tmp.length();
+    const step = (this.grounded ? GROUND_ACCEL : AIR_ACCEL) * dt;
+    if (length <= step) this.horizontal.addScaledVector(this.tmp, 1);
+    else this.horizontal.addScaledVector(this.tmp, step / length);
+  }
+
+  private stepVertical(dt: number, allowJump: boolean): void {
+    if (allowJump && this.grounded && this.input.consumePressed('jump')) {
+      this.verticalSpeed = this.jumpSpeed;
+    } else if (this.grounded && this.verticalSpeed <= 0) {
+      this.verticalSpeed = 0;
+    } else {
+      this.verticalSpeed += this.physics.world.gravity.y * dt;
     }
-    return this.moveYaw;
+  }
+
+  private desiredYaw(): number | null {
+    const moving = this.inputDirection.lengthSq() > MOVE_EPSILON_SQ;
+    if (this.lockOn && !(this.sprinting && moving) && this.lockOn.getTargetPoint(this.tmp)) {
+      return Math.atan2(this.tmp.x - this.position.x, this.tmp.z - this.position.z);
+    }
+    return moving ? Math.atan2(this.inputDirection.x, this.inputDirection.z) : null;
   }
 }
