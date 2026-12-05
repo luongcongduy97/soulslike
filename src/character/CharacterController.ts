@@ -1,10 +1,17 @@
 import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
-import type { InputManager, MoveAxis } from '@/core/InputManager';
+import type { LockOnSystem } from '@/camera/LockOnSystem';
+import type { InputManager, MoveAxis } from '@/input/InputManager';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
+
+export interface CameraBasis {
+  getHorizontalForward(out: THREE.Vector3): THREE.Vector3;
+  getHorizontalRight(out: THREE.Vector3): THREE.Vector3;
+}
 
 export interface CharacterControllerOptions {
   spawn?: THREE.Vector3;
+  lockOn?: LockOnSystem;
   walkSpeed?: number;
   sprintSpeed?: number;
   jumpSpeed?: number;
@@ -19,12 +26,14 @@ const AIR_ACCEL = 15;
 const UP = new THREE.Vector3(0, 1, 0);
 
 export class CharacterController {
+  readonly position = new THREE.Vector3();
   readonly velocity = new THREE.Vector3();
 
   private readonly physics: PhysicsWorld;
   private readonly input: InputManager;
-  private readonly camera: THREE.Camera;
+  private readonly basis: CameraBasis;
   private readonly mesh: THREE.Object3D;
+  private readonly lockOn: LockOnSystem | undefined;
   private readonly body: RAPIER.RigidBody;
   private readonly collider: RAPIER.Collider;
   private readonly controller: RAPIER.KinematicCharacterController;
@@ -42,23 +51,26 @@ export class CharacterController {
   private readonly wish = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
   private readonly desired = new THREE.Vector3();
+  private readonly lockPoint = new THREE.Vector3();
   private readonly axis: MoveAxis = { x: 0, y: 0 };
   private readonly targetRotation = new THREE.Quaternion();
   private verticalVelocity = 0;
-  private targetYaw = 0;
+  private moveYaw = 0;
+  private sprinting = false;
   private grounded = false;
 
   constructor(
     physics: PhysicsWorld,
     input: InputManager,
-    camera: THREE.Camera,
+    basis: CameraBasis,
     mesh: THREE.Object3D,
     options: CharacterControllerOptions = {},
   ) {
     this.physics = physics;
     this.input = input;
-    this.camera = camera;
+    this.basis = basis;
     this.mesh = mesh;
+    this.lockOn = options.lockOn;
     this.walkSpeed = options.walkSpeed ?? 4;
     this.sprintSpeed = options.sprintSpeed ?? 7;
     this.jumpSpeed = options.jumpSpeed ?? 8;
@@ -67,6 +79,7 @@ export class CharacterController {
     const spawn = options.spawn ?? new THREE.Vector3();
     this.current.set(spawn.x, spawn.y + CENTER_OFFSET, spawn.z);
     this.previous.copy(this.current);
+    this.position.copy(this.current);
     this.mesh.position.copy(this.current);
 
     const { world } = physics;
@@ -90,19 +103,16 @@ export class CharacterController {
 
   fixedUpdate(dt: number): void {
     this.input.moveAxis(this.axis);
-
-    this.camera.getWorldDirection(this.forward);
-    this.forward.y = 0;
-    if (this.forward.lengthSq() < 1e-6) this.forward.set(0, 0, -1);
-    this.forward.normalize();
-    this.right.crossVectors(this.forward, UP);
+    this.basis.getHorizontalForward(this.forward);
+    this.basis.getHorizontalRight(this.right);
 
     this.wish.set(0, 0, 0).addScaledVector(this.forward, this.axis.y).addScaledVector(this.right, this.axis.x);
     if (this.wish.lengthSq() > 1) this.wish.normalize();
-    if (this.wish.lengthSq() > 1e-4) this.targetYaw = Math.atan2(this.wish.x, this.wish.z);
+    const moving = this.wish.lengthSq() > 1e-4;
+    if (moving) this.moveYaw = Math.atan2(this.wish.x, this.wish.z);
+    this.sprinting = moving && this.input.isDown('sprint');
 
-    const speed = this.input.isDown('sprint') ? this.sprintSpeed : this.walkSpeed;
-    this.wish.multiplyScalar(speed);
+    this.wish.multiplyScalar(this.sprinting ? this.sprintSpeed : this.walkSpeed);
 
     this.delta.subVectors(this.wish, this.planarVelocity);
     const maxChange = (this.grounded ? GROUND_ACCEL : AIR_ACCEL) * dt;
@@ -132,12 +142,23 @@ export class CharacterController {
 
   update(dt: number, alpha: number): void {
     this.mesh.position.lerpVectors(this.previous, this.current, alpha);
-    this.targetRotation.setFromAxisAngle(UP, this.targetYaw);
+    this.position.copy(this.mesh.position);
+    this.targetRotation.setFromAxisAngle(UP, this.facingYaw());
     this.mesh.quaternion.slerp(this.targetRotation, 1 - Math.exp(-this.turnRate * dt));
   }
 
   dispose(): void {
     this.physics.world.removeCharacterController(this.controller);
     this.physics.world.removeRigidBody(this.body);
+  }
+
+  private facingYaw(): number {
+    const lockPoint = this.lockOn?.getTargetPoint(this.lockPoint);
+    if (lockPoint && !this.sprinting) {
+      const dx = lockPoint.x - this.position.x;
+      const dz = lockPoint.z - this.position.z;
+      if (dx * dx + dz * dz > 1e-4) return Math.atan2(dx, dz);
+    }
+    return this.moveYaw;
   }
 }

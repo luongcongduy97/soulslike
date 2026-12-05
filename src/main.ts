@@ -1,9 +1,11 @@
 import * as THREE from 'three/webgpu';
 import { Engine } from '@/core/Engine';
 import { AssetLoader } from '@/core/AssetLoader';
-import { InputManager } from '@/core/InputManager';
+import { InputManager } from '@/input/InputManager';
 import { PhysicsWorld } from '@/physics/PhysicsWorld';
 import { CharacterController } from '@/character/CharacterController';
+import { LockOnSystem } from '@/camera/LockOnSystem';
+import { ThirdPersonCamera } from '@/camera/ThirdPersonCamera';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -48,9 +50,6 @@ const physics = await PhysicsWorld.create(scene);
 scene.background = new THREE.Color(FOG_COLOR);
 scene.fog = new THREE.FogExp2(FOG_COLOR, 0.035);
 const spawn = new THREE.Vector3(0, 0.05, 3);
-const cameraOffset = new THREE.Vector3(0, 5, 9);
-camera.position.copy(spawn).add(cameraOffset);
-camera.lookAt(spawn.x, spawn.y + 1, spawn.z);
 
 const sun = new THREE.DirectionalLight(0xffd9a8, 2.5);
 sun.position.set(8, 12, 5);
@@ -103,8 +102,32 @@ physics.createStaticBox(new THREE.Vector3(3, 0.35, 2), new THREE.Vector3(1.5, 0.
 physics.createStaticBox(new THREE.Vector3(2, 1.2, 2), new THREE.Vector3(-1.5, 0.6, -4.5));
 physics.createStaticBox(new THREE.Vector3(4, 0.3, 5), new THREE.Vector3(-12, 2, 0), new THREE.Euler(-1.05, 0, 0));
 
-const input = new InputManager();
-const character = new CharacterController(physics, input, camera, hero, { spawn });
+const input = new InputManager(renderer.domElement);
+const lockOn = new LockOnSystem();
+lockOn.setOrigin(hero, new THREE.Vector3(0, 0.45, 0));
+const thirdPerson = new ThirdPersonCamera(camera, { target: hero, physics, input, lockOn });
+const character = new CharacterController(physics, input, thirdPerson, hero, { spawn, lockOn });
+thirdPerson.snap();
+
+const dummyMaterial = new THREE.MeshStandardMaterial({ color: 0x7a3b2e, roughness: 0.8 });
+const dummyGeometry = new THREE.CapsuleGeometry(0.4, 1.2, 8, 16);
+for (const [id, x, z] of [['dummy-a', 3.5, -4.5], ['dummy-b', -5, -5.5], ['dummy-c', 0, -10]] as const) {
+  const dummy = new THREE.Mesh(dummyGeometry, dummyMaterial);
+  dummy.position.set(x, 1, z);
+  dummy.castShadow = true;
+  scene.add(dummy);
+  lockOn.register({ id, object: dummy, lockOffset: new THREE.Vector3(0, 0.3, 0) });
+}
+
+const hasLineOfSight = (from: THREE.Vector3, to: THREE.Vector3): boolean => physics.hasLineOfSight(from, to);
+
+const reticle = document.createElement('div');
+reticle.style.cssText =
+  'position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid #e8c36a;border-radius:50%;box-shadow:0 0 8px #e8c36a;pointer-events:none;display:none';
+const hint = document.createElement('div');
+hint.style.cssText = 'position:fixed;left:12px;bottom:12px;color:#c9c2b2;font:12px/1.5 monospace;pointer-events:none';
+hint.textContent = 'WASD / arrows move · Shift sprint · Space jump · mouse drag or click-to-lock look (IJKL too) · Q / Tab / middle-click lock-on · Z / X switch target';
+document.body.append(reticle, hint);
 
 // const gltf = await assets.loadGLTF('/models/hero.glb');
 // scene.remove(hero);
@@ -115,18 +138,27 @@ const character = new CharacterController(physics, input, camera, hero, { spawn 
 // (ground.material as THREE.MeshStandardMaterial).map = albedo;
 // gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) physics.createTrimeshFromMesh(o); });
 
-const cameraTarget = new THREE.Vector3();
-
 engine.update = (dt) => {
+  if (input.consumePressed('lockOn')) lockOn.toggleLockOn(camera, undefined, undefined, hasLineOfSight);
+  if (input.consumePressed('targetLeft')) lockOn.cycleTarget(-1, camera, undefined, undefined, hasLineOfSight);
+  if (input.consumePressed('targetRight')) lockOn.cycleTarget(1, camera, undefined, undefined, hasLineOfSight);
+
   physics.step(dt, (fixedDt) => character.fixedUpdate(fixedDt));
   character.update(dt, physics.alpha);
-  cameraTarget.copy(hero.position).add(cameraOffset);
-  camera.position.lerp(cameraTarget, 1 - Math.exp(-6 * dt));
+  thirdPerson.update(dt);
+  lockOn.update(camera, dt, hasLineOfSight);
+
+  const { indicator } = lockOn;
+  reticle.style.display = indicator.visible ? 'block' : 'none';
+  reticle.style.transform = `translate(${indicator.x * window.innerWidth}px, ${indicator.y * window.innerHeight}px)`;
 };
 
 engine.start();
 
 import.meta.hot?.dispose(() => {
+  reticle.remove();
+  hint.remove();
+  thirdPerson.dispose();
   character.dispose();
   input.dispose();
   physics.dispose();

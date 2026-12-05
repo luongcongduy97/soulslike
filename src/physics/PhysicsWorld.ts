@@ -98,6 +98,16 @@ export class PhysicsWorld {
     return this.addStatic(desc, new THREE.Vector3(), new THREE.Quaternion());
   }
 
+  hasLineOfSight(from: THREE.Vector3Like, to: THREE.Vector3Like): boolean {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const length = Math.hypot(dx, dy, dz);
+    if (length < 1e-4) return true;
+    const ray = new RAPIER.Ray(from, { x: dx / length, y: dy / length, z: dz / length });
+    return this.world.castRay(ray, length, true, RAPIER.QueryFilterFlags.ONLY_FIXED) === null;
+  }
+
   dispose(): void {
     for (const mesh of this.boxMeshes) {
       mesh.removeFromParent();
