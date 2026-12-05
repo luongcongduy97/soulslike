@@ -44,10 +44,11 @@ export class PhysicsWorld {
     return this.accumulator / this.fixedStep;
   }
 
-  step(dt: number): void {
+  step(dt: number, onFixedStep?: (fixedDt: number) => void): void {
     this.accumulator += dt;
     let steps = 0;
     while (this.accumulator >= this.fixedStep && steps < this.maxSubSteps) {
+      onFixedStep?.(this.fixedStep);
       this.world.step();
       this.accumulator -= this.fixedStep;
       steps++;

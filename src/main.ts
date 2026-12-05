@@ -1,7 +1,9 @@
 import * as THREE from 'three/webgpu';
 import { Engine } from '@/core/Engine';
 import { AssetLoader } from '@/core/AssetLoader';
+import { InputManager } from '@/core/InputManager';
 import { PhysicsWorld } from '@/physics/PhysicsWorld';
+import { CharacterController } from '@/character/CharacterController';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -45,8 +47,10 @@ const physics = await PhysicsWorld.create(scene);
 
 scene.background = new THREE.Color(FOG_COLOR);
 scene.fog = new THREE.FogExp2(FOG_COLOR, 0.035);
-camera.position.set(4, 3, 7);
-camera.lookAt(0, 1, 0);
+const spawn = new THREE.Vector3(0, 0.05, 3);
+const cameraOffset = new THREE.Vector3(0, 5, 9);
+camera.position.copy(spawn).add(cameraOffset);
+camera.lookAt(spawn.x, spawn.y + 1, spawn.z);
 
 const sun = new THREE.DirectionalLight(0xffd9a8, 2.5);
 sun.position.set(8, 12, 5);
@@ -71,12 +75,19 @@ const ground = new THREE.Mesh(
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 
-const hero = new THREE.Mesh(
-  new THREE.CapsuleGeometry(0.4, 1, 8, 16),
+const hero = new THREE.Group();
+const heroBody = new THREE.Mesh(
+  new THREE.CapsuleGeometry(0.35, 1, 8, 16),
   new THREE.MeshStandardMaterial({ color: 0x9aa0a8, metalness: 0.85, roughness: 0.35 }),
 );
-hero.position.y = 0.9;
-hero.castShadow = true;
+const heroVisor = new THREE.Mesh(
+  new THREE.BoxGeometry(0.4, 0.14, 0.2),
+  new THREE.MeshStandardMaterial({ color: 0x1a1410, roughness: 0.5 }),
+);
+heroVisor.position.set(0, 0.45, 0.3);
+heroBody.castShadow = true;
+heroVisor.castShadow = true;
+hero.add(heroBody, heroVisor);
 
 scene.add(sun, ambient, torch, ground, hero);
 
@@ -88,6 +99,12 @@ for (let i = 0; i < 6; i++) {
   physics.createStaticBox(new THREE.Vector3(3, height, 1), new THREE.Vector3(6, height / 2, 4 - i));
 }
 physics.createStaticBox(new THREE.Vector3(3, 1.8, 4), new THREE.Vector3(6, 0.9, -3.5));
+physics.createStaticBox(new THREE.Vector3(3, 0.35, 2), new THREE.Vector3(1.5, 0.175, -2));
+physics.createStaticBox(new THREE.Vector3(2, 1.2, 2), new THREE.Vector3(-1.5, 0.6, -4.5));
+physics.createStaticBox(new THREE.Vector3(4, 0.3, 5), new THREE.Vector3(-12, 2, 0), new THREE.Euler(-1.05, 0, 0));
+
+const input = new InputManager();
+const character = new CharacterController(physics, input, camera, hero, { spawn });
 
 // const gltf = await assets.loadGLTF('/models/hero.glb');
 // scene.remove(hero);
@@ -98,14 +115,20 @@ physics.createStaticBox(new THREE.Vector3(3, 1.8, 4), new THREE.Vector3(6, 0.9, 
 // (ground.material as THREE.MeshStandardMaterial).map = albedo;
 // gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) physics.createTrimeshFromMesh(o); });
 
+const cameraTarget = new THREE.Vector3();
+
 engine.update = (dt) => {
-  physics.step(dt);
-  hero.rotation.y += dt * 0.5;
+  physics.step(dt, (fixedDt) => character.fixedUpdate(fixedDt));
+  character.update(dt, physics.alpha);
+  cameraTarget.copy(hero.position).add(cameraOffset);
+  camera.position.lerp(cameraTarget, 1 - Math.exp(-6 * dt));
 };
 
 engine.start();
 
 import.meta.hot?.dispose(() => {
+  character.dispose();
+  input.dispose();
   physics.dispose();
   assets.dispose();
   engine.dispose();
