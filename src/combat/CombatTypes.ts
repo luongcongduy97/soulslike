@@ -1,3 +1,4 @@
+// src/combat/CombatTypes.ts
 import type * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 

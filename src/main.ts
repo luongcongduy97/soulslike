@@ -1,3 +1,4 @@
+// src/main.ts
 import * as THREE from 'three/webgpu';
 import { Engine } from '@/core/Engine';
 import { AssetLoader } from '@/core/AssetLoader';

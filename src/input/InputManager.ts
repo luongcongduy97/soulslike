@@ -1,3 +1,4 @@
+// src/input/InputManager.ts
 export type InputAction =
   | 'forward' | 'backward' | 'left' | 'right' | 'sprint' | 'jump'
   | 'lookUp' | 'lookDown' | 'lookLeft' | 'lookRight'

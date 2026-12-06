@@ -1,3 +1,4 @@
+// src/ui/CombatHud.ts
 import type { CombatController } from '@/combat/CombatController';
 
 const MAX_LOG_LINES = 8;

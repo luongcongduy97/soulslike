@@ -1,3 +1,4 @@
+// src/combat/HitboxVisualizer.ts
 import * as THREE from 'three/webgpu';
 import type { CombatController } from './CombatController';
 
