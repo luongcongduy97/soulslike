@@ -160,6 +160,9 @@ export interface EnemyMaterialOptions {
   rimColor?: THREE.ColorRepresentation;
   rimPower?: number;
   rimIntensity?: number;
+  /** Glow colour used to telegraph an incoming attack (see `setTelegraph`). */
+  telegraphColor?: THREE.ColorRepresentation;
+  telegraphIntensity?: number;
   dissolve?: DissolveOptions;
 }
 
@@ -171,6 +174,9 @@ export interface EnemyUniforms extends DissolveUniforms {
   uRimColor: ColorUniform;
   uRimPower: FloatUniform;
   uRimIntensity: FloatUniform;
+  uTelegraph: FloatUniform;
+  uTelegraphColor: ColorUniform;
+  uTelegraphIntensity: FloatUniform;
 }
 
 export interface EnemyMaterialHandle {
@@ -179,6 +185,8 @@ export interface EnemyMaterialHandle {
   readonly dissolveAmount: number;
   /** Starts (or retriggers) a hit flash; call from the damage callback. */
   trigger(strength?: number): void;
+  /** Sets the pulsing wind-up glow, 0 (off) to 1 (full). Drive it every frame while telegraphing. */
+  setTelegraph(strength: number): void;
   /** Animates `uDissolve` from its current value to 1 over `duration` seconds. */
   startDissolve(duration: number): void;
   resetDissolve(): void;
@@ -202,6 +210,9 @@ export const createEnemyMaterial = (options: EnemyMaterialOptions = {}): EnemyMa
     uRimColor: colorUniform(options.rimColor ?? 0x7aa2e0),
     uRimPower: floatUniform(options.rimPower ?? 3),
     uRimIntensity: floatUniform(options.rimIntensity ?? 1.4),
+    uTelegraph: floatUniform(0),
+    uTelegraphColor: colorUniform(options.telegraphColor ?? 0xff3b1a),
+    uTelegraphIntensity: floatUniform(options.telegraphIntensity ?? 3.5),
   };
 
   const dissolve = buildDissolve(uniforms);
@@ -212,9 +223,16 @@ export const createEnemyMaterial = (options: EnemyMaterialOptions = {}): EnemyMa
   const fresnel = oneMinus(saturate(normalView.dot(positionViewDirection))).pow(uniforms.uRimPower);
   const rim = uniforms.uRimColor.mul(fresnel).mul(uniforms.uRimIntensity).mul(oneMinus(uniforms.uDissolve));
 
+  const pulse = sin(time.mul(18.0)).mul(0.25).add(0.75);
+  const telegraphGlow = uniforms.uTelegraphColor
+    .mul(saturate(uniforms.uTelegraph))
+    .mul(uniforms.uTelegraphIntensity)
+    .mul(pulse)
+    .mul(fresnel.mul(1.6).add(0.4));
+
   const lit = mix(uniforms.uBaseColor, vec3(1.0, 1.0, 1.0), flash.mul(0.35));
   material.colorNode = lit.mul(dissolve.charFactor);
-  material.emissiveNode = glow.add(rim).add(dissolve.ember);
+  material.emissiveNode = glow.add(rim).add(telegraphGlow).add(dissolve.ember);
   applyCutout(material, dissolve.visibility);
 
   const decay = options.flashDecay ?? 7;
@@ -230,6 +248,9 @@ export const createEnemyMaterial = (options: EnemyMaterialOptions = {}): EnemyMa
     trigger: (strength = 1) => {
       flashLevel = Math.max(flashLevel, THREE.MathUtils.clamp(strength, 0, 1));
       uniforms.uHitFlash.value = flashLevel;
+    },
+    setTelegraph: (strength) => {
+      uniforms.uTelegraph.value = THREE.MathUtils.clamp(strength, 0, 1);
     },
     startDissolve: (duration) => {
       dissolveSpeed = 1 / Math.max(duration, 1e-3);

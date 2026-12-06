@@ -14,6 +14,8 @@ import { CombatHud } from '@/ui/CombatHud';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
 import { SparkSystem } from '@/rendering/SparkSystem';
+import { ArenaBoss } from '@/entities/bosses/ArenaBoss';
+import { BossHud } from '@/ui/BossHud';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -187,6 +189,49 @@ const dummies = (
   return dummy;
 });
 
+// The Ashen Warden waits in the open ground south of the spawn (behind the starting camera view).
+const boss = new ArenaBoss(physics, scene, combat, {
+  position: new THREE.Vector3(0, 0, 14),
+  yaw: Math.PI,
+  isFrozen: () => combat.isInHitstop,
+});
+combat.register(boss);
+lockOn.register(boss);
+boss.onDied = () => lockOn.unregister(boss.id);
+boss.onRespawned = () => lockOn.register(boss);
+const bossHud = new BossHud();
+
+const offBossEvents = boss.onEvent((e) => {
+  switch (e.type) {
+    case 'aggro':
+      hud.log(`${boss.name} awakens`);
+      break;
+    case 'telegraph':
+      hud.log(`!! ${e.attack.label}`);
+      break;
+    case 'strike':
+      sparks.burst(e.point, sparkDirection.set(0, 1, 0), {
+        count: e.attack.id === 'slam' ? 36 : 14,
+        speed: [3, 9],
+        spread: 1.4,
+        color: 0xff9a3a,
+      });
+      break;
+    case 'staggered':
+      hud.log('BOSS STAGGERED - punish!');
+      break;
+    case 'recovered':
+      hud.log('boss recovers');
+      break;
+    case 'died':
+      hud.log(`${boss.name} defeated`);
+      bossHud.banner('ASHEN WARDEN FELLED');
+      break;
+    default:
+      break;
+  }
+});
+
 const hasLineOfSight = (from: THREE.Vector3, to: THREE.Vector3): boolean => physics.hasLineOfSight(from, to);
 
 const reticle = document.createElement('div');
@@ -195,11 +240,12 @@ reticle.style.cssText =
 const hint = document.createElement('div');
 hint.style.cssText = 'position:fixed;left:12px;bottom:12px;color:#c9c2b2;font:12px/1.5 monospace;pointer-events:none';
 hint.textContent =
-  'WASD / arrows move · Shift sprint · Space dodge · F / left-click light · R / right-click heavy · V jump · click-to-lock look (IJKL too) · Q / Tab / middle-click lock-on · Z / X switch target · P test hit · O revive';
+  'WASD / arrows move · Shift sprint · Space dodge · F / left-click light · R / right-click heavy · V jump · click-to-lock look (IJKL too) · Q / Tab / middle-click lock-on · Z / X switch target · P test hit · O revive · B reset boss';
 document.body.append(reticle, hint);
 
 const onDebugKey = (e: KeyboardEvent): void => {
   if (e.code === 'KeyO') combat.reset();
+  if (e.code === 'KeyB') boss.reset();
   if (e.code !== 'KeyP') return;
   const source = dummies[0];
   if (!source) return;
@@ -236,10 +282,12 @@ engine.update = (dt) => {
   combat.update(dt);
   physics.step(dt, (fixedDt) => {
     combat.fixedUpdate(fixedDt);
+    boss.fixedUpdate(fixedDt);
     character.fixedUpdate(fixedDt);
   });
   character.update(dt, physics.alpha);
   swordRig.update(dt, physics.alpha);
+  boss.update(dt, physics.alpha);
   thirdPerson.update(dt);
   lockOn.update(camera, dt, hasLineOfSight);
 
@@ -252,6 +300,7 @@ engine.update = (dt) => {
   sparks.update(dt);
   hitbox.update();
   hud.update(combat, dt);
+  bossHud.update(boss, dt);
 
   squash += ((combat.state === 'dodge' ? 0.65 : 1) - squash) * Math.min(1, 18 * dt);
   hero.scale.y = squash;
@@ -262,6 +311,9 @@ engine.start();
 import.meta.hot?.dispose(() => {
   window.removeEventListener('keydown', onDebugKey);
   offCombatEvents();
+  offBossEvents();
+  boss.dispose();
+  bossHud.dispose();
   swordRig.dispose();
   graceEmbers.remove();
   sparks.dispose();
