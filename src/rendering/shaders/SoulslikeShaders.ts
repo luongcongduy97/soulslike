@@ -28,6 +28,13 @@ export type ColorUniform = ReturnType<typeof colorUniform>;
 /** Fragments whose dissolve visibility drops to this value or below are discarded. */
 const ALPHA_CUTOFF = 0.01;
 
+/** Discards faded fragments in the main pass and the shadow pass so a dissolving mesh stops casting its full shadow. */
+const applyCutout = (material: THREE.MeshStandardNodeMaterial, visibility: ReturnType<typeof buildDissolve>['visibility']): void => {
+  material.opacityNode = visibility;
+  material.alphaTest = Math.max(material.alphaTest, ALPHA_CUTOFF);
+  material.maskShadowNode = visibility.greaterThan(ALPHA_CUTOFF);
+};
+
 // ---------------------------------------------------------------------------
 // Dissolve
 // ---------------------------------------------------------------------------
@@ -92,7 +99,7 @@ const buildDissolve = (u: DissolveUniforms) => {
 
 /**
  * Node modifier: adds an ember dissolve to an existing standard node material.
- * Adds to `emissiveNode`, replaces `opacityNode`, and enables alpha-test discard.
+ * Adds to `emissiveNode`, replaces `opacityNode`, and enables alpha-test discard (main and shadow pass).
  * It does not char the base color; use `createDissolveMaterial` / `createEnemyMaterial` for that.
  */
 export const applyDissolve = (material: THREE.MeshStandardNodeMaterial, options: DissolveOptions = {}): DissolveUniforms => {
@@ -100,8 +107,7 @@ export const applyDissolve = (material: THREE.MeshStandardNodeMaterial, options:
   const graph = buildDissolve(uniforms);
   const existingEmissive = material.emissiveNode ? vec3(material.emissiveNode as THREE.Node<'vec3'>) : vec3(0.0);
   material.emissiveNode = existingEmissive.add(graph.ember);
-  material.opacityNode = graph.visibility;
-  material.alphaTest = Math.max(material.alphaTest, ALPHA_CUTOFF);
+  applyCutout(material, graph.visibility);
   return uniforms;
 };
 
@@ -128,8 +134,7 @@ export const createDissolveMaterial = (options: DissolveMaterialOptions = {}): D
 
   material.colorNode = base.mul(graph.charFactor);
   material.emissiveNode = graph.ember;
-  material.opacityNode = graph.visibility;
-  material.alphaTest = ALPHA_CUTOFF;
+  applyCutout(material, graph.visibility);
 
   return {
     material,
@@ -210,8 +215,7 @@ export const createEnemyMaterial = (options: EnemyMaterialOptions = {}): EnemyMa
   const lit = mix(uniforms.uBaseColor, vec3(1.0, 1.0, 1.0), flash.mul(0.35));
   material.colorNode = lit.mul(dissolve.charFactor);
   material.emissiveNode = glow.add(rim).add(dissolve.ember);
-  material.opacityNode = dissolve.visibility;
-  material.alphaTest = ALPHA_CUTOFF;
+  applyCutout(material, dissolve.visibility);
 
   const decay = options.flashDecay ?? 7;
   let flashLevel = 0;

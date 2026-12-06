@@ -11,6 +11,9 @@ import { CombatController } from '@/combat/CombatController';
 import { HitboxVisualizer } from '@/combat/HitboxVisualizer';
 import { TrainingDummy } from '@/entities/TrainingDummy';
 import { CombatHud } from '@/ui/CombatHud';
+import { SwordRig } from '@/entities/player/SwordRig';
+import { SiteOfGrace } from '@/world/SiteOfGrace';
+import { SparkSystem } from '@/rendering/SparkSystem';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -120,6 +123,13 @@ const hud = new CombatHud();
 const hitbox = new HitboxVisualizer(scene, combat, hero);
 const aimPoint = new THREE.Vector3();
 
+const swordRig = new SwordRig(scene, hero, combat);
+const sparks = new SparkSystem(scene);
+const grace = new SiteOfGrace(scene, new THREE.Vector3(-2.5, 0, 0.5));
+const graceEmbers = sparks.addAmbientEmitter(new THREE.Vector3(-2.5, 0.2, 0.5), { radius: 0.45 });
+const sparkOrigin = new THREE.Vector3();
+const sparkDirection = new THREE.Vector3();
+
 const offCombatEvents = combat.onEvent((e) => {
   switch (e.type) {
     case 'attackStarted':
@@ -128,13 +138,29 @@ const offCombatEvents = combat.onEvent((e) => {
     case 'dodgeStarted':
       hud.log(e.backstep ? 'backstep' : 'roll');
       break;
-    case 'hit':
+    case 'hit': {
       hud.log(`${e.step.id} -> ${e.target.id} -${e.result.applied.toFixed(0)}${e.result.staggered ? ' STAGGER' : ''}${e.result.killed ? ' KILLED' : ''}`);
+      const away = sparkDirection.set(e.target.position.x - combat.position.x, 0, e.target.position.z - combat.position.z);
+      if (away.lengthSq() > 1e-6) away.normalize();
+      sparkOrigin.set(
+        e.target.position.x - away.x * e.target.hurtRadius,
+        combat.position.y + 0.15,
+        e.target.position.z - away.z * e.target.hurtRadius,
+      );
+      sparkDirection.multiplyScalar(0.7).setY(0.45);
+      sparks.burst(sparkOrigin, sparkDirection, { count: e.result.killed ? 40 : e.result.staggered ? 28 : 16 });
       break;
-    case 'damaged':
+    }
+    case 'damaged': {
       hud.flashDamage();
       hud.log(`took ${e.amount.toFixed(0)} from ${e.source.id}${e.result.staggered ? ' (STAGGERED)' : ''}`);
+      const toward = sparkDirection.set(combat.position.x - e.source.position.x, 0, combat.position.z - e.source.position.z);
+      if (toward.lengthSq() > 1e-6) toward.normalize();
+      sparkOrigin.set(combat.position.x, combat.position.y + 0.2, combat.position.z);
+      sparkDirection.multiplyScalar(0.6).setY(0.5);
+      sparks.burst(sparkOrigin, sparkDirection, { count: 14, color: 0xff4a2a, hotColor: 0xffc08a });
       break;
+    }
     case 'dodgedAttack':
       hud.log(`I-FRAMES: dodged ${e.source.id}`);
       break;
@@ -213,6 +239,7 @@ engine.update = (dt) => {
     character.fixedUpdate(fixedDt);
   });
   character.update(dt, physics.alpha);
+  swordRig.update(dt, physics.alpha);
   thirdPerson.update(dt);
   lockOn.update(camera, dt, hasLineOfSight);
 
@@ -221,6 +248,8 @@ engine.update = (dt) => {
   reticle.style.transform = `translate(${indicator.x * window.innerWidth}px, ${indicator.y * window.innerHeight}px)`;
 
   for (const dummy of dummies) dummy.update(dt);
+  grace.update(dt);
+  sparks.update(dt);
   hitbox.update();
   hud.update(combat, dt);
 
@@ -233,6 +262,10 @@ engine.start();
 import.meta.hot?.dispose(() => {
   window.removeEventListener('keydown', onDebugKey);
   offCombatEvents();
+  swordRig.dispose();
+  graceEmbers.remove();
+  sparks.dispose();
+  grace.dispose();
   hitbox.dispose();
   hud.dispose();
   for (const dummy of dummies) dummy.dispose();

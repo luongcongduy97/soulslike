@@ -83,6 +83,8 @@ export class CombatController implements Damageable {
   get isAlive(): boolean { return this._state !== 'dead'; }
   get isInHitstop(): boolean { return this.hitstop > 0; }
   get attackAimYaw(): number { return this.aimYaw; }
+  /** Seconds since the current attack step started (0 outside attacks); frozen during hitstop. */
+  get attackTime(): number { return this._state === 'attack' ? this.stateTime : 0; }
 
   get isInvulnerable(): boolean {
     return this._state === 'dodge'
