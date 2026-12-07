@@ -32,6 +32,7 @@ export class CombatController implements Damageable {
     velocity: new THREE.Vector3(),
     facingYaw: null,
     turnRate: 14,
+    moveScale: 1,
   };
 
   private readonly physics: PhysicsWorld;
@@ -39,6 +40,8 @@ export class CombatController implements Damageable {
   private _hp: number;
   private _stamina: number;
   private _poise: number;
+  private _flasks: number;
+  private flaskHealed = false;
   private _state: CombatState = 'idle';
   private stateTime = 0;
   private clock = 0;
@@ -71,6 +74,7 @@ export class CombatController implements Damageable {
     this._hp = this.config.maxHp;
     this._stamina = this.config.maxStamina;
     this._poise = this.config.maxPoise;
+    this._flasks = this.config.maxFlasks;
   }
 
   get id(): string { return this.actor.id; }
@@ -85,6 +89,14 @@ export class CombatController implements Damageable {
   get attackAimYaw(): number { return this.aimYaw; }
   /** Seconds since the current attack step started (0 outside attacks); frozen during hitstop. */
   get attackTime(): number { return this._state === 'attack' ? this.stateTime : 0; }
+  get maxHp(): number { return this.config.maxHp; }
+  get maxStamina(): number { return this.config.maxStamina; }
+  get flasks(): number { return this._flasks; }
+  get maxFlasks(): number { return this.config.maxFlasks; }
+  /** 0..1 progress through the current flask drink (0 outside it). */
+  get drinkProgress(): number {
+    return this._state === 'drink' ? Math.min(1, this.stateTime / this.config.flaskDuration) : 0;
+  }
 
   get isInvulnerable(): boolean {
     return this._state === 'dodge'
@@ -123,6 +135,8 @@ export class CombatController implements Damageable {
     this._hp = this.config.maxHp;
     this._stamina = this.config.maxStamina;
     this._poise = this.config.maxPoise;
+    this._flasks = this.config.maxFlasks;
+    this.flaskHealed = false;
     this.queued = null;
     this.hitstop = 0;
     this.stepIndex = -1;
@@ -159,6 +173,8 @@ export class CombatController implements Damageable {
       this.emit({ type: 'dodgedAttack', source });
       return result;
     }
+
+    if (this._state === 'drink' && !this.flaskHealed) this.emit({ type: 'flaskInterrupted' });
 
     result.applied = Math.min(this._hp, Math.max(0, amount));
     this._hp -= result.applied;
@@ -227,6 +243,15 @@ export class CombatController implements Damageable {
         }
         break;
       }
+      case 'drink':
+        if (!this.flaskHealed && this.stateTime >= c.flaskHealTime) {
+          this.flaskHealed = true;
+          const amount = Math.min(c.flaskHeal, c.maxHp - this._hp);
+          this._hp += amount;
+          this.emit({ type: 'healed', amount });
+        }
+        if (this.stateTime >= c.flaskDuration) this.enterLocomotion();
+        break;
       case 'hitstun':
         if (this.stateTime >= c.hitstunDuration) this.enterLocomotion();
         break;
@@ -305,6 +330,21 @@ export class CombatController implements Damageable {
       return;
     }
 
+    if (queued.action === 'flask') {
+      if (!this.canDrink()) return;
+      this.queued = null;
+      if (this._flasks <= 0) {
+        this.emit({ type: 'flaskDenied', reason: 'empty' });
+        return;
+      }
+      if (this._hp >= this.config.maxHp) {
+        this.emit({ type: 'flaskDenied', reason: 'full' });
+        return;
+      }
+      this.startDrink();
+      return;
+    }
+
     const index = this.resolveAttackIndex(queued.action);
     if (index === null) return;
     this.queued = null;
@@ -335,6 +375,32 @@ export class CombatController implements Damageable {
     this.setState('dodge');
     this.stateTime = 0;
     this.emit({ type: 'dodgeStarted', backstep: !this.dodgeFacing });
+  }
+
+  private canDrink(): boolean {
+    switch (this._state) {
+      case 'idle':
+      case 'move':
+        return true;
+      case 'dodge':
+        return this.stateTime >= this.config.dodgeActionableAt;
+      case 'attack': {
+        const step = this.currentStep;
+        return step === null || this.stateTime >= step.chainWindow[0];
+      }
+      default:
+        return false;
+    }
+  }
+
+  /** Drinking costs a flask charge but no stamina. */
+  private startDrink(): void {
+    this._flasks -= 1;
+    this.stepIndex = -1;
+    this.flaskHealed = false;
+    this.setState('drink');
+    this.stateTime = 0;
+    this.emit({ type: 'flaskStarted', remaining: this._flasks });
   }
 
   private startAttack(index: number, step: ComboStepConfig): void {
@@ -432,6 +498,7 @@ export class CombatController implements Damageable {
     m.velocity.set(0, 0, 0);
     m.facingYaw = null;
     m.active = true;
+    m.moveScale = this._state === 'drink' ? this.config.flaskMoveScale : 1;
 
     switch (this._state) {
       case 'dodge': {

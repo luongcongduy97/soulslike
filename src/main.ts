@@ -10,12 +10,13 @@ import { ThirdPersonCamera } from '@/camera/ThirdPersonCamera';
 import { CombatController } from '@/combat/CombatController';
 import { HitboxVisualizer } from '@/combat/HitboxVisualizer';
 import { TrainingDummy } from '@/entities/TrainingDummy';
-import { CombatHud } from '@/ui/CombatHud';
+import { GameHUD } from '@/ui/GameHUD';
+import { GameFlow } from '@/game/GameFlow';
+import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
 import { SparkSystem } from '@/rendering/SparkSystem';
 import { ArenaBoss } from '@/entities/bosses/ArenaBoss';
-import { BossHud } from '@/ui/BossHud';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -121,14 +122,21 @@ thirdPerson.snap();
 
 const combat = new CombatController(physics, character);
 character.motionOverride = combat.motion;
-const hud = new CombatHud();
+const hud = new GameHUD();
 const hitbox = new HitboxVisualizer(scene, combat, hero);
 const aimPoint = new THREE.Vector3();
 
 const swordRig = new SwordRig(scene, hero, combat);
 const sparks = new SparkSystem(scene);
-const grace = new SiteOfGrace(scene, new THREE.Vector3(-2.5, 0, 0.5));
-const graceEmbers = sparks.addAmbientEmitter(new THREE.Vector3(-2.5, 0.2, 0.5), { radius: 0.45 });
+const graceBase = new THREE.Vector3(-2.5, 0, 0.5);
+const grace = new SiteOfGrace(scene, graceBase);
+const graceEmbers = sparks.addAmbientEmitter(new THREE.Vector3(graceBase.x, 0.2, graceBase.z), { radius: 0.45 });
+
+const flaskProp = new FlaskProp(hero);
+const healLight = new THREE.PointLight(0xffb060, 0, 7, 2);
+healLight.position.set(0, 0.4, 0.2);
+hero.add(healLight);
+let healGlow = 0;
 const sparkOrigin = new THREE.Vector3();
 const sparkDirection = new THREE.Vector3();
 
@@ -169,8 +177,33 @@ const offCombatEvents = combat.onEvent((e) => {
     case 'staminaDenied':
       hud.log(`no stamina for ${e.action}`);
       break;
+    case 'flaskStarted':
+      hud.log(`Crimson Flask (${e.remaining} left)`);
+      break;
+    case 'healed': {
+      hud.log(`+${e.amount.toFixed(0)} HP`);
+      hud.flashHeal();
+      healGlow = 1;
+      sparkOrigin.set(combat.position.x, combat.position.y - 0.4, combat.position.z);
+      sparks.burst(sparkOrigin, sparkDirection.set(0, 1, 0), {
+        count: 30,
+        speed: [1.2, 3.6],
+        spread: 0.6,
+        life: [0.5, 1.0],
+        gravity: 0.15,
+        color: 0xffd27a,
+        hotColor: 0xff4a3a,
+      });
+      break;
+    }
+    case 'flaskDenied':
+      hud.log(e.reason === 'empty' ? 'No flasks left' : 'HP already full');
+      break;
+    case 'flaskInterrupted':
+      hud.log('Flask interrupted!');
+      break;
     case 'died':
-      hud.log('YOU DIED (press O to revive)');
+      hud.log('YOU DIED');
       break;
     default:
       break;
@@ -199,7 +232,6 @@ combat.register(boss);
 lockOn.register(boss);
 boss.onDied = () => lockOn.unregister(boss.id);
 boss.onRespawned = () => lockOn.register(boss);
-const bossHud = new BossHud();
 
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
@@ -225,7 +257,7 @@ const offBossEvents = boss.onEvent((e) => {
       break;
     case 'died':
       hud.log(`${boss.name} defeated`);
-      bossHud.banner('ASHEN WARDEN FELLED');
+      hud.banner('felled');
       break;
     default:
       break;
@@ -234,14 +266,31 @@ const offBossEvents = boss.onEvent((e) => {
 
 const hasLineOfSight = (from: THREE.Vector3, to: THREE.Vector3): boolean => physics.hasLineOfSight(from, to);
 
-const reticle = document.createElement('div');
-reticle.style.cssText =
-  'position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid #e8c36a;border-radius:50%;box-shadow:0 0 8px #e8c36a;pointer-events:none;display:none';
-const hint = document.createElement('div');
-hint.style.cssText = 'position:fixed;left:12px;bottom:12px;color:#c9c2b2;font:12px/1.5 monospace;pointer-events:none';
-hint.textContent =
-  'WASD / arrows move · Shift sprint · Space dodge · F / left-click light · R / right-click heavy · V jump · click-to-lock look (IJKL too) · Q / Tab / middle-click lock-on · Z / X switch target · P test hit · O revive · B reset boss';
-document.body.append(reticle, hint);
+const flow = new GameFlow({
+  combat,
+  character,
+  input,
+  hud,
+  gracePosition: graceBase,
+  onWorldReset: (reason) => {
+    boss.reset();
+    for (const dummy of dummies) dummy.reset();
+    lockOn.clear();
+    if (reason === 'respawn') thirdPerson.snap();
+  },
+  onRest: () => {
+    sparkOrigin.set(character.position.x, 0.3, character.position.z);
+    sparks.burst(sparkOrigin, sparkDirection.set(0, 1, 0), {
+      count: 44,
+      speed: [1, 4],
+      spread: 1.1,
+      life: [0.6, 1.3],
+      gravity: 0.15,
+      color: 0xffd27a,
+      hotColor: 0xfff3d0,
+    });
+  },
+});
 
 const onDebugKey = (e: KeyboardEvent): void => {
   if (e.code === 'KeyO') combat.reset();
@@ -274,9 +323,18 @@ engine.update = (dt) => {
   if (input.consumePressed('targetLeft')) lockOn.cycleTarget(-1, camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetRight')) lockOn.cycleTarget(1, camera, undefined, undefined, hasLineOfSight);
 
-  if (input.consumePressed('dodge', 80)) combat.queueAction('dodge');
-  if (input.consumePressed('lightAttack', 80)) combat.queueAction('light');
-  if (input.consumePressed('heavyAttack', 80)) combat.queueAction('heavy');
+  flow.update(dt);
+  const dodge = input.consumePressed('dodge', 80);
+  const light = input.consumePressed('lightAttack', 80);
+  const heavy = input.consumePressed('heavyAttack', 80);
+  const flask = input.consumePressed('flask', 80);
+  if (input.consumePressed('toggleControls')) hud.toggleControls();
+  if (flow.acceptsInput) {
+    if (dodge) combat.queueAction('dodge');
+    if (light) combat.queueAction('light');
+    if (heavy) combat.queueAction('heavy');
+    if (flask) combat.queueAction('flask');
+  }
   combat.setAimTarget(lockOn.getTargetPoint(aimPoint));
 
   combat.update(dt);
@@ -291,16 +349,31 @@ engine.update = (dt) => {
   thirdPerson.update(dt);
   lockOn.update(camera, dt, hasLineOfSight);
 
-  const { indicator } = lockOn;
-  reticle.style.display = indicator.visible ? 'block' : 'none';
-  reticle.style.transform = `translate(${indicator.x * window.innerWidth}px, ${indicator.y * window.innerHeight}px)`;
-
   for (const dummy of dummies) dummy.update(dt);
   grace.update(dt);
   sparks.update(dt);
   hitbox.update();
-  hud.update(combat, dt);
-  bossHud.update(boss, dt);
+  flaskProp.update(combat);
+  healGlow = Math.max(0, healGlow - dt * 1.8);
+  healLight.intensity = 30 * healGlow;
+  hud.update(
+    {
+      player: {
+        hp: combat.hp,
+        maxHp: combat.maxHp,
+        stamina: combat.stamina,
+        maxStamina: combat.maxStamina,
+        flasks: combat.flasks,
+        maxFlasks: combat.maxFlasks,
+      },
+      boss: boss.isEngaged
+        ? { name: boss.name, hp: boss.hp, maxHp: boss.maxHp, poise: boss.poise, maxPoise: boss.maxPoise }
+        : null,
+      reticle: lockOn.indicator,
+      prompt: flow.prompt,
+    },
+    dt,
+  );
 
   squash += ((combat.state === 'dodge' ? 0.65 : 1) - squash) * Math.min(1, 18 * dt);
   hero.scale.y = squash;
@@ -313,7 +386,9 @@ import.meta.hot?.dispose(() => {
   offCombatEvents();
   offBossEvents();
   boss.dispose();
-  bossHud.dispose();
+  flow.dispose();
+  flaskProp.dispose();
+  healLight.removeFromParent();
   swordRig.dispose();
   graceEmbers.remove();
   sparks.dispose();
@@ -321,8 +396,6 @@ import.meta.hot?.dispose(() => {
   hitbox.dispose();
   hud.dispose();
   for (const dummy of dummies) dummy.dispose();
-  reticle.remove();
-  hint.remove();
   thirdPerson.dispose();
   character.dispose();
   input.dispose();

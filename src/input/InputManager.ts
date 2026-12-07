@@ -3,7 +3,8 @@ export type InputAction =
   | 'forward' | 'backward' | 'left' | 'right' | 'sprint' | 'jump'
   | 'lookUp' | 'lookDown' | 'lookLeft' | 'lookRight'
   | 'lockOn' | 'targetLeft' | 'targetRight'
-  | 'dodge' | 'lightAttack' | 'heavyAttack';
+  | 'dodge' | 'lightAttack' | 'heavyAttack'
+  | 'flask' | 'interact' | 'toggleControls';
 
 export interface MoveAxis { x: number; y: number }
 
@@ -28,7 +29,10 @@ const BASE_BINDINGS: Record<InputAction, readonly string[]> = {
   targetLeft: ['KeyZ'],
   targetRight: ['KeyX'],
   lightAttack: ['KeyF', 'Mouse0'],
-  heavyAttack: ['KeyR', 'Mouse2'],
+  heavyAttack: ['KeyG', 'Mouse2'],
+  flask: ['KeyR'],
+  interact: ['KeyE'],
+  toggleControls: ['KeyH'],
 };
 
 const ARROW_MOVE: Partial<Record<InputAction, string>> = {

@@ -40,6 +40,8 @@ export class CharacterController implements CombatActor {
   readonly collider: RAPIER.Collider;
   /** Set to `combat.motion`; while `active`, player input is ignored and this drives movement. */
   motionOverride: MotionOverride | null = null;
+  /** When false, movement and jump input is ignored (resting, death and respawn). */
+  inputEnabled = true;
 
   private readonly physics: PhysicsWorld;
   private readonly input: InputManager;
@@ -115,7 +117,7 @@ export class CharacterController implements CombatActor {
     const override = mo !== null && mo.active ? mo : null;
     if (override) this.horizontal.set(override.velocity.x, 0, override.velocity.z);
     else this.accelerate(dt);
-    this.stepVertical(dt, override === null);
+    this.stepVertical(dt, override === null && this.inputEnabled && (mo === null || mo.moveScale >= 1));
 
     this.desired.set(this.horizontal.x * dt, this.verticalSpeed * dt, this.horizontal.z * dt);
     this.kcc.computeColliderMovement(this.collider, this.desired);
@@ -146,13 +148,33 @@ export class CharacterController implements CombatActor {
     this.mesh.rotation.y = this.yaw;
   }
 
+  /** Moves the character instantly to `feet`, clearing all momentum. */
+  teleport(feet: THREE.Vector3, yaw?: number): void {
+    this.physicsPosition.set(feet.x, feet.y + CENTER_OFFSET, feet.z);
+    this.previous.copy(this.physicsPosition);
+    this.position.copy(this.physicsPosition);
+    this.body.setTranslation(this.physicsPosition, true);
+    this.horizontal.set(0, 0, 0);
+    this.velocity.set(0, 0, 0);
+    this.verticalSpeed = 0;
+    this.grounded = false;
+    if (yaw !== undefined) this.yaw = yaw;
+    this.mesh.position.copy(this.position);
+    this.mesh.rotation.y = this.yaw;
+  }
+
   dispose(): void {
     this.physics.world.removeCharacterController(this.kcc);
     this.physics.world.removeRigidBody(this.body);
   }
 
   private readInput(): void {
-    this.input.moveAxis(this.axis);
+    if (this.inputEnabled) {
+      this.input.moveAxis(this.axis);
+    } else {
+      this.axis.x = 0;
+      this.axis.y = 0;
+    }
     this.basis.getHorizontalForward(this.forward);
     this.basis.getHorizontalRight(this.right);
     this.inputDirection.set(0, 0, 0)
@@ -160,11 +182,12 @@ export class CharacterController implements CombatActor {
       .addScaledVector(this.right, this.axis.x);
     this.inputDirection.y = 0;
     if (this.inputDirection.lengthSq() > 1) this.inputDirection.normalize();
-    this.sprinting = this.input.isDown('sprint') && this.inputDirection.lengthSq() > MOVE_EPSILON_SQ;
+    this.sprinting = this.inputEnabled && this.input.isDown('sprint') && this.inputDirection.lengthSq() > MOVE_EPSILON_SQ;
   }
 
   private accelerate(dt: number): void {
-    const speed = this.sprinting ? this.sprintSpeed : this.walkSpeed;
+    const scale = this.motionOverride?.moveScale ?? 1;
+    const speed = (this.sprinting && scale >= 1 ? this.sprintSpeed : this.walkSpeed) * scale;
     this.tmp.copy(this.inputDirection).multiplyScalar(speed).sub(this.horizontal);
     const length = this.tmp.length();
     const step = (this.grounded ? GROUND_ACCEL : AIR_ACCEL) * dt;

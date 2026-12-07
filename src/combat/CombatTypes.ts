@@ -2,9 +2,9 @@
 import type * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 
-export type CombatState = 'idle' | 'move' | 'dodge' | 'attack' | 'hitstun' | 'stagger' | 'dead';
+export type CombatState = 'idle' | 'move' | 'dodge' | 'attack' | 'drink' | 'hitstun' | 'stagger' | 'dead';
 export type AttackKind = 'light' | 'heavy';
-export type CombatAction = 'dodge' | AttackKind;
+export type CombatAction = 'dodge' | 'flask' | AttackKind;
 
 export interface DamageSource {
   readonly id: string;
@@ -79,6 +79,14 @@ export interface CombatConfig {
   lungeStopDistance: number;
   aimTurnRate: number;
 
+  maxFlasks: number;
+  /** HP restored per flask, applied at `flaskHealTime`. */
+  flaskHeal: number;
+  flaskDuration: number;
+  flaskHealTime: number;
+  /** Movement speed multiplier while drinking. */
+  flaskMoveScale: number;
+
   steps: readonly ComboStepConfig[];
   entry: Readonly<Record<AttackKind, number>>;
 }
@@ -111,6 +119,12 @@ export const DEFAULT_COMBAT_CONFIG: CombatConfig = {
   verticalReach: 1.4,
   lungeStopDistance: 1.3,
   aimTurnRate: 10,
+
+  maxFlasks: 3,
+  flaskHeal: 60,
+  flaskDuration: 1.1,
+  flaskHealTime: 0.6,
+  flaskMoveScale: 0.35,
 
   steps: [
     {
@@ -157,6 +171,8 @@ export interface MotionOverride {
   /** Yaw to face, or null to hold the current facing. */
   facingYaw: number | null;
   turnRate: number;
+  /** Multiplier on player-controlled movement speed while `active` is false (1 = normal). */
+  moveScale: number;
 }
 
 /** What a combatant must expose to `CombatController` (player controller now, enemy AI bodies in Phase 5). */
@@ -178,4 +194,8 @@ export type CombatEvent =
   | { type: 'damaged'; amount: number; result: DamageResult; source: DamageSource }
   | { type: 'dodgedAttack'; source: DamageSource }
   | { type: 'staminaDenied'; action: CombatAction }
+  | { type: 'flaskStarted'; remaining: number }
+  | { type: 'healed'; amount: number }
+  | { type: 'flaskDenied'; reason: 'empty' | 'full' }
+  | { type: 'flaskInterrupted' }
   | { type: 'died' };

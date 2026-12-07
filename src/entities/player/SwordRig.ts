@@ -116,7 +116,7 @@ export class SwordRig {
     } else {
       this.trail.setRecording(false);
       const state = this.combat.state;
-      const goal = state === 'dodge' ? TUCK : state === 'hitstun' || state === 'stagger' ? RECOIL : REST;
+      const goal = state === 'dodge' || state === 'drink' ? TUCK : state === 'hitstun' || state === 'stagger' ? RECOIL : REST;
       const k = 1 - Math.exp(-POSE_DAMPING * dt);
       lerpPose(this.pose, this.pose, goal, k);
     }

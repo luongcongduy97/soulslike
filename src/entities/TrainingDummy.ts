@@ -110,6 +110,17 @@ export class TrainingDummy implements Damageable {
     return result;
   }
 
+  /** Restores full health; a dead dummy respawns immediately. */
+  reset(): void {
+    if (!this.alive) {
+      this.respawn();
+      return;
+    }
+    this.hp = this.maxHp;
+    this.poise = this.maxPoise;
+    this.wobble.set(0, 0, 0);
+  }
+
   update(dt: number): void {
     this.materialHandle.update(dt);
     this.wobble.multiplyScalar(Math.exp(-12 * dt));
