@@ -5,6 +5,7 @@ import {
   float,
   mix,
   mx_noise_float,
+  normalMap,
   normalView,
   oneMinus,
   positionLocal,
@@ -13,9 +14,11 @@ import {
   sin,
   smoothstep,
   step,
+  texture,
   time,
   uniform,
   uv,
+  vec2,
   vec3,
 } from 'three/tsl';
 
@@ -150,7 +153,17 @@ export const createDissolveMaterial = (options: DissolveMaterialOptions = {}): D
 // ---------------------------------------------------------------------------
 
 export interface EnemyMaterialOptions {
+  /** Base colour; multiplied with `map` when one is given (use white for an untinted texture). */
   color?: THREE.ColorRepresentation;
+  /** Constant self-illumination (eyes, runes, a glowing core). Fades out with the dissolve. */
+  emissive?: THREE.ColorRepresentation;
+  emissiveIntensity?: number;
+  /** sRGB albedo, e.g. a `.ktx2` loaded through `AssetLoader.loadKTX2`. */
+  map?: THREE.Texture | null;
+  normalMap?: THREE.Texture | null;
+  normalScale?: number;
+  /** glTF-packed occlusion (R) / roughness (G) / metalness (B). Replaces the scalar roughness and metalness. */
+  orm?: THREE.Texture | null;
   roughness?: number;
   metalness?: number;
   flashColor?: THREE.ColorRepresentation;
@@ -230,9 +243,21 @@ export const createEnemyMaterial = (options: EnemyMaterialOptions = {}): EnemyMa
     .mul(pulse)
     .mul(fresnel.mul(1.6).add(0.4));
 
-  const lit = mix(uniforms.uBaseColor, vec3(1.0, 1.0, 1.0), flash.mul(0.35));
+  const baseTint = options.map ? texture(options.map).rgb.mul(uniforms.uBaseColor) : uniforms.uBaseColor;
+  const lit = mix(baseTint, vec3(1.0, 1.0, 1.0), flash.mul(0.35));
   material.colorNode = lit.mul(dissolve.charFactor);
-  material.emissiveNode = glow.add(rim).add(telegraphGlow).add(dissolve.ember);
+  if (options.normalMap) {
+    material.normalNode = normalMap(texture(options.normalMap), vec2(options.normalScale ?? 1, options.normalScale ?? 1));
+  }
+  if (options.orm) {
+    const packed = texture(options.orm);
+    material.aoNode = packed.r;
+    material.roughnessNode = packed.g;
+    material.metalnessNode = packed.b;
+  }
+  const selfGlow = new THREE.Color(options.emissive ?? 0x000000).multiplyScalar(options.emissiveIntensity ?? 1);
+  const constantGlow = vec3(selfGlow.r, selfGlow.g, selfGlow.b).mul(oneMinus(uniforms.uDissolve));
+  material.emissiveNode = glow.add(rim).add(telegraphGlow).add(dissolve.ember).add(constantGlow);
   applyCutout(material, dissolve.visibility);
 
   const decay = options.flashDecay ?? 7;

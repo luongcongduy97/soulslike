@@ -17,6 +17,19 @@ import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
 import { SparkSystem } from '@/rendering/SparkSystem';
 import { ArenaBoss } from '@/entities/bosses/ArenaBoss';
+import { BossSkin } from '@/entities/bosses/BossSkin';
+import { AnimatedActor } from '@/character/AnimatedActor';
+import { PlayerAnimator } from '@/character/PlayerAnimator';
+import { loadEnvironment } from '@/world/EnvironmentLoader';
+import { applyTextureSet, disposeTextureSet, loadTextureSet } from '@/assets/TextureUtils';
+import {
+  ARENA_ENVIRONMENT,
+  BOSS_ANIMATION,
+  BOSS_MODEL,
+  GROUND_TEXTURES,
+  PLAYER_ANIMATION,
+  PLAYER_MODEL,
+} from '@/assets/ModelSpecs';
 
 const FOG_COLOR = 0x0b0d12;
 
@@ -78,12 +91,18 @@ const ambient = new THREE.HemisphereLight(0x6f7f9f, 0x1a1410, 0.5);
 const torch = new THREE.PointLight(0xff8a3d, 60, 12, 2);
 torch.position.set(-2, 2.2, 2);
 
-const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(60, 60),
-  new THREE.MeshStandardMaterial({ map: createGridTexture(renderer.getMaxAnisotropy()), roughness: 0.95 }),
-);
+const gridTexture = createGridTexture(renderer.getMaxAnisotropy());
+const groundMaterial = new THREE.MeshStandardMaterial({ map: gridTexture, roughness: 0.95 });
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), groundMaterial);
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
+
+// Optional public/textures/ground_*.ktx2 replaces the canvas grid; missing files are skipped.
+const groundTextures = await loadTextureSet(assets, GROUND_TEXTURES);
+if (groundTextures.textures.length > 0) {
+  applyTextureSet(groundMaterial, groundTextures);
+  if (groundTextures.map) gridTexture.dispose();
+}
 
 const hero = new THREE.Group();
 const heroBody = new THREE.Mesh(
@@ -97,21 +116,46 @@ const heroVisor = new THREE.Mesh(
 heroVisor.position.set(0, 0.45, 0.3);
 heroBody.castShadow = true;
 heroVisor.castShadow = true;
-hero.add(heroBody, heroVisor);
 
-scene.add(sun, ambient, torch, ground, hero);
-
-physics.createGroundCollider(60, 60);
-physics.createStaticBox(new THREE.Vector3(16, 3, 1), new THREE.Vector3(0, 1.5, -7));
-physics.createStaticBox(new THREE.Vector3(4, 0.3, 6), new THREE.Vector3(-6, 0.9, 0), new THREE.Euler(-0.35, 0, 0));
-for (let i = 0; i < 6; i++) {
-  const height = (i + 1) * 0.3;
-  physics.createStaticBox(new THREE.Vector3(3, height, 1), new THREE.Vector3(6, height / 2, 4 - i));
+// public/models/player.glb replaces the capsule; without it the capsule is animated procedurally instead.
+const heroActor = await AnimatedActor.create({
+  assets,
+  spec: PLAYER_MODEL,
+  animation: PLAYER_ANIMATION,
+  fallback: () => {
+    const placeholder = new THREE.Group();
+    placeholder.add(heroBody, heroVisor);
+    return placeholder;
+  },
+});
+hero.add(heroActor.root);
+if (heroActor.usingModel) {
+  heroBody.geometry.dispose();
+  heroVisor.geometry.dispose();
+  heroBody.material.dispose();
+  heroVisor.material.dispose();
 }
-physics.createStaticBox(new THREE.Vector3(3, 1.8, 4), new THREE.Vector3(6, 0.9, -3.5));
-physics.createStaticBox(new THREE.Vector3(3, 0.35, 2), new THREE.Vector3(1.5, 0.175, -2));
-physics.createStaticBox(new THREE.Vector3(2, 1.2, 2), new THREE.Vector3(-1.5, 0.6, -4.5));
-physics.createStaticBox(new THREE.Vector3(4, 0.3, 5), new THREE.Vector3(-12, 2, 0), new THREE.Euler(-1.05, 0, 0));
+
+scene.add(sun, ambient, torch, hero);
+
+// public/models/arena.glb replaces the placeholder arena (ground plane + boxes) and becomes the static colliders.
+const arena = await loadEnvironment(assets, scene, ARENA_ENVIRONMENT, (mesh) => {
+  physics.createTrimeshFromMesh(mesh);
+});
+if (!arena) {
+  scene.add(ground);
+  physics.createGroundCollider(60, 60);
+  physics.createStaticBox(new THREE.Vector3(16, 3, 1), new THREE.Vector3(0, 1.5, -7));
+  physics.createStaticBox(new THREE.Vector3(4, 0.3, 6), new THREE.Vector3(-6, 0.9, 0), new THREE.Euler(-0.35, 0, 0));
+  for (let i = 0; i < 6; i++) {
+    const height = (i + 1) * 0.3;
+    physics.createStaticBox(new THREE.Vector3(3, height, 1), new THREE.Vector3(6, height / 2, 4 - i));
+  }
+  physics.createStaticBox(new THREE.Vector3(3, 1.8, 4), new THREE.Vector3(6, 0.9, -3.5));
+  physics.createStaticBox(new THREE.Vector3(3, 0.35, 2), new THREE.Vector3(1.5, 0.175, -2));
+  physics.createStaticBox(new THREE.Vector3(2, 1.2, 2), new THREE.Vector3(-1.5, 0.6, -4.5));
+  physics.createStaticBox(new THREE.Vector3(4, 0.3, 5), new THREE.Vector3(-12, 2, 0), new THREE.Euler(-1.05, 0, 0));
+}
 
 const input = new InputManager(renderer.domElement);
 const lockOn = new LockOnSystem();
@@ -126,13 +170,23 @@ const hud = new GameHUD();
 const hitbox = new HitboxVisualizer(scene, combat, hero);
 const aimPoint = new THREE.Vector3();
 
+if (arena) hud.log(`arena.glb loaded (${arena.colliderMeshes.length} colliders)`);
+
 const swordRig = new SwordRig(scene, hero, combat);
+// With a model the sword rides the hand bone and the clips do the swinging; the rig's `swing` window
+// (built from CombatController's hit window) drives the trail. Without one, SwordRig keeps its procedural swing.
+if (heroActor.usingModel) swordRig.mountOn(heroActor.anchor('weaponGrip'));
+const offSwing = heroActor.rig.addListener((e) => {
+  if (e.type === 'window' && e.name === 'swing') swordRig.setTrailRecording(e.active);
+});
+const animator = new PlayerAnimator(heroActor, combat, character);
 const sparks = new SparkSystem(scene);
 const graceBase = new THREE.Vector3(-2.5, 0, 0.5);
 const grace = new SiteOfGrace(scene, graceBase);
 const graceEmbers = sparks.addAmbientEmitter(new THREE.Vector3(graceBase.x, 0.2, graceBase.z), { radius: 0.45 });
 
 const flaskProp = new FlaskProp(hero);
+if (heroActor.usingModel && heroActor.hasAnchor('flaskGrip')) flaskProp.mountOn(heroActor.anchor('flaskGrip'));
 const healLight = new THREE.PointLight(0xffb060, 0, 7, 2);
 healLight.position.set(0, 0.4, 0.2);
 hero.add(healLight);
@@ -223,10 +277,22 @@ const dummies = (
 });
 
 // The Ashen Warden waits in the open ground south of the spawn (behind the starting camera view).
+// public/models/boss.glb replaces the procedural rig; the skin keeps hit flash, rim light, telegraph glow and dissolve.
+const bossSkin = new BossSkin();
+const bossActor = await AnimatedActor.tryCreate({
+  assets,
+  spec: BOSS_MODEL,
+  animation: BOSS_ANIMATION,
+  remapMaterial: bossSkin.remap,
+});
+if (!bossActor) bossSkin.dispose();
+
 const boss = new ArenaBoss(physics, scene, combat, {
   position: new THREE.Vector3(0, 0, 14),
   yaw: Math.PI,
   isFrozen: () => combat.isInHitstop,
+  actor: bossActor,
+  skin: bossActor ? bossSkin : null,
 });
 combat.register(boss);
 lockOn.register(boss);
@@ -307,17 +373,6 @@ const onDebugKey = (e: KeyboardEvent): void => {
 };
 window.addEventListener('keydown', onDebugKey);
 
-// const gltf = await assets.loadGLTF('/models/hero.glb');
-// scene.remove(hero);
-// scene.add(gltf.scene);
-// const albedo = await assets.loadKTX2('/textures/stone_albedo.ktx2');
-// albedo.wrapS = albedo.wrapT = THREE.RepeatWrapping;
-// albedo.repeat.set(30, 30);
-// (ground.material as THREE.MeshStandardMaterial).map = albedo;
-// gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) physics.createTrimeshFromMesh(o); });
-
-let squash = 1;
-
 engine.update = (dt) => {
   if (input.consumePressed('lockOn')) lockOn.toggleLockOn(camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetLeft')) lockOn.cycleTarget(-1, camera, undefined, undefined, hasLineOfSight);
@@ -344,6 +399,7 @@ engine.update = (dt) => {
     character.fixedUpdate(fixedDt);
   });
   character.update(dt, physics.alpha);
+  animator.update(dt); // poses the hero (and hand bone) before the sword / trail sample it
   swordRig.update(dt, physics.alpha);
   boss.update(dt, physics.alpha);
   thirdPerson.update(dt);
@@ -374,9 +430,6 @@ engine.update = (dt) => {
     },
     dt,
   );
-
-  squash += ((combat.state === 'dodge' ? 0.65 : 1) - squash) * Math.min(1, 18 * dt);
-  hero.scale.y = squash;
 };
 
 engine.start();
@@ -389,7 +442,14 @@ import.meta.hot?.dispose(() => {
   flow.dispose();
   flaskProp.dispose();
   healLight.removeFromParent();
+  offSwing();
+  animator.dispose();
   swordRig.dispose();
+  heroActor.dispose();
+  arena?.dispose();
+  disposeTextureSet(groundTextures);
+  groundMaterial.dispose();
+  gridTexture.dispose();
   graceEmbers.remove();
   sparks.dispose();
   grace.dispose();

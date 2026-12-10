@@ -3,14 +3,12 @@ import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import type { Damageable, DamageResult, DamageSource } from '@/combat/CombatTypes';
-import {
-  createBossConfig,
-  type BossAttackConfig,
-  type BossConfig,
-  type BossEvent,
-  type BossState,
-} from '@/ai/BossTypes';
-import { BossRig } from '@/entities/bosses/BossRig';
+import { createBossConfig } from '@/ai/BossTypes';
+import type { BossAttackConfig, BossConfig, BossEvent, BossState } from '@/ai/BossTypes';
+import type { AnimatedActor } from '@/character/AnimatedActor';
+import type { BossAnimState } from '@/assets/ModelSpecs';
+import { BossModelRig } from '@/entities/bosses/BossModelRig';
+import type { BossSkin } from '@/entities/bosses/BossSkin';
 import { turnToward, wrapAngle } from '@/utils/math';
 
 const HALF_HEIGHT = 0.8;
@@ -30,12 +28,16 @@ export interface ArenaBossOptions {
   config?: Partial<BossConfig>;
   /** Return true to freeze the boss (e.g. while the player is in hitstop). */
   isFrozen?: () => boolean;
+  /** Loaded boss `.glb` (from `AnimatedActor.tryCreate`). Omit or pass null to keep the procedural rig. */
+  actor?: AnimatedActor<BossAnimState> | null;
+  /** Enemy materials for the `.glb` (the one whose `remap` the actor was created with). Required with `actor`. */
+  skin?: BossSkin | null;
 }
 
 const range = (r: readonly [number, number]): number => r[0] + Math.random() * (r[1] - r[0]);
 
 /**
- * Mini-boss: kinematic character body + procedural rig, driven by a telegraph-based state machine.
+ * Mini-boss: kinematic character body + procedural rig (or a `.glb` model), driven by a telegraph-based state machine.
  * Call `fixedUpdate` inside the physics step and `update` once per frame.
  */
 export class ArenaBoss implements Damageable {
@@ -48,7 +50,7 @@ export class ArenaBoss implements Damageable {
   readonly lockOffset = new THREE.Vector3(0, 1.9, 0);
   readonly hurtRadius = RADIUS;
   readonly collider: RAPIER.Collider;
-  readonly rig: BossRig;
+  readonly rig: BossModelRig;
   onDied: (() => void) | null = null;
   onRespawned: (() => void) | null = null;
 
@@ -96,7 +98,14 @@ export class ArenaBoss implements Damageable {
     this.yaw = this.spawnYaw;
     this.aimYaw = this.spawnYaw;
 
-    this.rig = new BossRig(scene);
+    this.rig = new BossModelRig(scene, {
+      actor: options.actor ?? null,
+      skin: options.skin ?? null,
+      attacks: this.config.attacks,
+      staggerDuration: this.config.staggerDuration,
+      chaseSpeed: this.config.chaseSpeed,
+      strafeSpeed: this.config.strafeSpeed,
+    });
     this.object = this.rig.root;
 
     this.position.set(options.position.x, options.position.y + CENTER_OFFSET, options.position.z);

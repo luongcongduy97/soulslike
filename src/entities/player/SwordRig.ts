@@ -2,7 +2,8 @@
 import * as THREE from 'three/webgpu';
 import type { CombatController } from '@/combat/CombatController';
 import type { AttackKind, ComboStepConfig } from '@/combat/CombatTypes';
-import { WeaponTrail, type WeaponTrailOptions } from '@/rendering/WeaponTrail';
+import { WeaponTrail } from '@/rendering/WeaponTrail';
+import type { WeaponTrailOptions } from '@/rendering/WeaponTrail';
 
 interface Pose {
   /** Pitch: negative raises the tip, positive lowers it. */
@@ -53,7 +54,11 @@ export interface SwordRigOptions {
   trail?: WeaponTrailOptions;
 }
 
-/** Placeholder sword on the hero with a procedural swing driven by the combat state, plus its weapon trail. */
+/**
+ * Sword with a weapon trail. By default it is a placeholder on the hero with a procedural swing driven by the
+ * combat state. After `mountOn(anchor)` it is carried by a `.glb` hand bone instead: the animation clips swing
+ * it, so the procedural pose stops and the trail is driven with `setTrailRecording` (from the rig's `swing` window).
+ */
 export class SwordRig {
   readonly pivot = new THREE.Group();
   readonly sword = new THREE.Group();
@@ -64,6 +69,7 @@ export class SwordRig {
   private readonly pose: Pose = { ...REST };
   private readonly startPose: Pose = { ...REST };
   private readonly offEvents: () => void;
+  private mounted = false;
 
   constructor(scene: THREE.Object3D, hero: THREE.Object3D, combat: CombatController, options: SwordRigOptions = {}) {
     this.combat = combat;
@@ -101,8 +107,42 @@ export class SwordRig {
     });
   }
 
+  /** True once the sword is attached to an animated hand anchor. */
+  get isMounted(): boolean {
+    return this.mounted;
+  }
+
+  /**
+   * Attaches the sword to a hand-bone anchor (see `ANCHORS.weaponGrip`). The anchor's local +Z must point along
+   * the blade; its origin is the grip. The trail anchors ride along because they are children of the sword.
+   */
+  mountOn(anchor: THREE.Object3D): void {
+    // A model that ships its own sword (a node named "Sword") replaces the placeholder blade; the invisible
+    // pivot, sword group and trail anchors stay, so the trail keeps following the hand bone.
+    let top: THREE.Object3D = anchor;
+    while (top.parent) top = top.parent;
+    if (top.getObjectByName('Sword')) for (const mesh of this.meshes) mesh.visible = false;
+
+    this.pivot.removeFromParent();
+    this.pivot.position.set(0, 0, 0);
+    this.pivot.rotation.set(0, 0, 0, 'YXZ');
+    anchor.add(this.pivot);
+    this.mounted = true;
+    this.trail.clear();
+  }
+
+  /** Only meaningful while mounted; the procedural path drives the trail from the combat hit window itself. */
+  setTrailRecording(recording: boolean): void {
+    if (this.mounted) this.trail.setRecording(recording);
+  }
+
   /** Per frame, after the character has been updated. `alpha` is `physics.alpha`. */
   update(dt: number, alpha: number): void {
+    if (this.mounted) {
+      this.trail.update(this.combat.isInHitstop ? 0 : dt);
+      return;
+    }
+
     const step = this.combat.currentStep;
 
     if (step) {

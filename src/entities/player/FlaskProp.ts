@@ -5,12 +5,16 @@ import type { CombatController } from '@/combat/CombatController';
 const START = new THREE.Vector3(0.32, 0.0, 0.42);
 const END = new THREE.Vector3(0.02, 0.52, 0.4);
 
-/** Small crimson flask that rises to the visor while the hero drinks. */
+/**
+ * Small crimson flask shown while the hero drinks. By default it rises to the visor procedurally; after
+ * `mountOn(anchor)` it sits in a `.glb` hand and the drink clip carries it to the mouth.
+ */
 export class FlaskProp {
   readonly group = new THREE.Group();
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
+  private mounted = false;
 
   constructor(hero: THREE.Object3D) {
     const glass = new THREE.MeshStandardMaterial({
@@ -37,10 +41,19 @@ export class FlaskProp {
     hero.add(this.group);
   }
 
+  /** Attaches the flask to a hand anchor (see `ANCHORS.flaskGrip`); the animation then does all the moving. */
+  mountOn(anchor: THREE.Object3D): void {
+    this.group.removeFromParent();
+    this.group.position.set(0, 0, 0);
+    this.group.rotation.set(0, 0, 0);
+    anchor.add(this.group);
+    this.mounted = true;
+  }
+
   update(combat: CombatController): void {
     const drinking = combat.state === 'drink';
     this.group.visible = drinking;
-    if (!drinking) return;
+    if (!drinking || this.mounted) return;
     const p = combat.drinkProgress;
     const eased = p * p * (3 - 2 * p);
     this.group.position.lerpVectors(START, END, eased);
