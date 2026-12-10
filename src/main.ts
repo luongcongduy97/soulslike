@@ -16,11 +16,13 @@ import { GameHUD } from '@/ui/GameHUD';
 import { GameFlow } from '@/game/GameFlow';
 import { CombatFeedback } from '@/game/CombatFeedback';
 import { HitVfx } from '@/game/HitVfx';
+import { BossVfx } from '@/game/BossVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
 import { SparkSystem } from '@/rendering/SparkSystem';
 import { ImpactFlash } from '@/rendering/ImpactFlash';
+import { ShockwaveRing } from '@/rendering/ShockwaveRing';
 import { TrailStyler } from '@/rendering/TrailStyler';
 import { ArenaBoss } from '@/entities/bosses/ArenaBoss';
 import { BossSkin } from '@/entities/bosses/BossSkin';
@@ -188,6 +190,7 @@ const offSwing = heroActor.rig.addListener((e) => {
 const animator = new PlayerAnimator(heroActor, combat, character);
 const sparks = new SparkSystem(scene);
 const flashes = new ImpactFlash(scene);
+const waves = new ShockwaveRing(scene);
 const trailStyler = new TrailStyler(combat, swordRig.trail);
 const graceBase = new THREE.Vector3(-2.5, 0, 0.5);
 const grace = new SiteOfGrace(scene, graceBase);
@@ -295,6 +298,7 @@ boss.onRespawned = () => lockOn.register(boss);
 const shake = new CameraShake();
 const feedback = new CombatFeedback({ combat, character, boss, listener: camera, shake });
 const hitVfx = new HitVfx({ combat, sparks, flashes, scene, armoredIds: [boss.id] });
+const bossVfx = new BossVfx({ boss, sparks, flashes, waves, scene, isFrozen: () => combat.isInHitstop });
 
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
@@ -303,14 +307,6 @@ const offBossEvents = boss.onEvent((e) => {
       break;
     case 'telegraph':
       hud.log(`!! ${e.attack.label}`);
-      break;
-    case 'strike':
-      sparks.burst(e.point, sparkDirection.set(0, 1, 0), {
-        count: e.attack.id === 'slam' ? 36 : 14,
-        speed: [3, 9],
-        spread: 1.4,
-        color: 0xff9a3a,
-      });
       break;
     case 'staggered':
       hud.log('BOSS STAGGERED - punish!');
@@ -341,6 +337,7 @@ const flow = new GameFlow({
     lockOn.clear();
     feedback.onWorldReset();
     hitVfx.clear();
+    bossVfx.clear();
     if (reason === 'respawn') thirdPerson.snap();
   },
   onRest: () => {
@@ -412,6 +409,8 @@ engine.update = (dt) => {
   grace.update(dt);
   sparks.update(dt);
   flashes.update(dt, camera);
+  waves.update(dt);
+  bossVfx.update(dt);
   hitVfx.update(dt);
   trailStyler.update(dt);
   hitbox.update();
@@ -447,6 +446,8 @@ import.meta.hot?.dispose(() => {
   offBossEvents();
   feedback.dispose();
   hitVfx.dispose();
+  bossVfx.dispose();
+  waves.dispose();
   trailStyler.dispose();
   flashes.dispose();
   boss.dispose();
