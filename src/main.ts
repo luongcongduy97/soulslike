@@ -1,5 +1,6 @@
 // src/main.ts
 import * as THREE from 'three/webgpu';
+import '@/audio/bootstrap';
 import { Engine } from '@/core/Engine';
 import { AssetLoader } from '@/core/AssetLoader';
 import { InputManager } from '@/input/InputManager';
@@ -7,11 +8,13 @@ import { PhysicsWorld } from '@/physics/PhysicsWorld';
 import { CharacterController } from '@/character/CharacterController';
 import { LockOnSystem } from '@/camera/LockOnSystem';
 import { ThirdPersonCamera } from '@/camera/ThirdPersonCamera';
+import { CameraShake } from '@/camera/CameraShake';
 import { CombatController } from '@/combat/CombatController';
 import { HitboxVisualizer } from '@/combat/HitboxVisualizer';
 import { TrainingDummy } from '@/entities/TrainingDummy';
 import { GameHUD } from '@/ui/GameHUD';
 import { GameFlow } from '@/game/GameFlow';
+import { CombatFeedback } from '@/game/CombatFeedback';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
@@ -299,6 +302,10 @@ lockOn.register(boss);
 boss.onDied = () => lockOn.unregister(boss.id);
 boss.onRespawned = () => lockOn.register(boss);
 
+// Sound effects, footsteps and camera shake, driven by combat / boss events.
+const shake = new CameraShake();
+const feedback = new CombatFeedback({ combat, character, boss, listener: camera, shake });
+
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
     case 'aggro':
@@ -342,9 +349,11 @@ const flow = new GameFlow({
     boss.reset();
     for (const dummy of dummies) dummy.reset();
     lockOn.clear();
+    feedback.onWorldReset();
     if (reason === 'respawn') thirdPerson.snap();
   },
   onRest: () => {
+    feedback.onRest();
     sparkOrigin.set(character.position.x, 0.3, character.position.z);
     sparks.burst(sparkOrigin, sparkDirection.set(0, 1, 0), {
       count: 44,
@@ -374,6 +383,7 @@ const onDebugKey = (e: KeyboardEvent): void => {
 window.addEventListener('keydown', onDebugKey);
 
 engine.update = (dt) => {
+  shake.undo(camera); // every system below sees the un-shaken camera
   if (input.consumePressed('lockOn')) lockOn.toggleLockOn(camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetLeft')) lockOn.cycleTarget(-1, camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetRight')) lockOn.cycleTarget(1, camera, undefined, undefined, hasLineOfSight);
@@ -401,7 +411,9 @@ engine.update = (dt) => {
   character.update(dt, physics.alpha);
   animator.update(dt); // poses the hero (and hand bone) before the sword / trail sample it
   swordRig.update(dt, physics.alpha);
-  boss.update(dt, physics.alpha);
+  // Hold the boss's pose and hit flash during the player's hit-stop, matching its frozen fixedUpdate.
+  boss.update(combat.isInHitstop ? 0 : dt, physics.alpha);
+  feedback.update(dt);
   thirdPerson.update(dt);
   lockOn.update(camera, dt, hasLineOfSight);
 
@@ -430,6 +442,7 @@ engine.update = (dt) => {
     },
     dt,
   );
+  shake.apply(camera, dt);
 };
 
 engine.start();
@@ -438,6 +451,7 @@ import.meta.hot?.dispose(() => {
   window.removeEventListener('keydown', onDebugKey);
   offCombatEvents();
   offBossEvents();
+  feedback.dispose();
   boss.dispose();
   flow.dispose();
   flaskProp.dispose();
