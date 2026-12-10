@@ -15,10 +15,13 @@ import { TrainingDummy } from '@/entities/TrainingDummy';
 import { GameHUD } from '@/ui/GameHUD';
 import { GameFlow } from '@/game/GameFlow';
 import { CombatFeedback } from '@/game/CombatFeedback';
+import { HitVfx } from '@/game/HitVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
 import { SparkSystem } from '@/rendering/SparkSystem';
+import { ImpactFlash } from '@/rendering/ImpactFlash';
+import { TrailStyler } from '@/rendering/TrailStyler';
 import { ArenaBoss } from '@/entities/bosses/ArenaBoss';
 import { BossSkin } from '@/entities/bosses/BossSkin';
 import { AnimatedActor } from '@/character/AnimatedActor';
@@ -184,6 +187,8 @@ const offSwing = heroActor.rig.addListener((e) => {
 });
 const animator = new PlayerAnimator(heroActor, combat, character);
 const sparks = new SparkSystem(scene);
+const flashes = new ImpactFlash(scene);
+const trailStyler = new TrailStyler(combat, swordRig.trail);
 const graceBase = new THREE.Vector3(-2.5, 0, 0.5);
 const grace = new SiteOfGrace(scene, graceBase);
 const graceEmbers = sparks.addAmbientEmitter(new THREE.Vector3(graceBase.x, 0.2, graceBase.z), { radius: 0.45 });
@@ -205,29 +210,13 @@ const offCombatEvents = combat.onEvent((e) => {
     case 'dodgeStarted':
       hud.log(e.backstep ? 'backstep' : 'roll');
       break;
-    case 'hit': {
+    case 'hit':
       hud.log(`${e.step.id} -> ${e.target.id} -${e.result.applied.toFixed(0)}${e.result.staggered ? ' STAGGER' : ''}${e.result.killed ? ' KILLED' : ''}`);
-      const away = sparkDirection.set(e.target.position.x - combat.position.x, 0, e.target.position.z - combat.position.z);
-      if (away.lengthSq() > 1e-6) away.normalize();
-      sparkOrigin.set(
-        e.target.position.x - away.x * e.target.hurtRadius,
-        combat.position.y + 0.15,
-        e.target.position.z - away.z * e.target.hurtRadius,
-      );
-      sparkDirection.multiplyScalar(0.7).setY(0.45);
-      sparks.burst(sparkOrigin, sparkDirection, { count: e.result.killed ? 40 : e.result.staggered ? 28 : 16 });
       break;
-    }
-    case 'damaged': {
+    case 'damaged':
       hud.flashDamage();
       hud.log(`took ${e.amount.toFixed(0)} from ${e.source.id}${e.result.staggered ? ' (STAGGERED)' : ''}`);
-      const toward = sparkDirection.set(combat.position.x - e.source.position.x, 0, combat.position.z - e.source.position.z);
-      if (toward.lengthSq() > 1e-6) toward.normalize();
-      sparkOrigin.set(combat.position.x, combat.position.y + 0.2, combat.position.z);
-      sparkDirection.multiplyScalar(0.6).setY(0.5);
-      sparks.burst(sparkOrigin, sparkDirection, { count: 14, color: 0xff4a2a, hotColor: 0xffc08a });
       break;
-    }
     case 'dodgedAttack':
       hud.log(`I-FRAMES: dodged ${e.source.id}`);
       break;
@@ -305,6 +294,7 @@ boss.onRespawned = () => lockOn.register(boss);
 // Sound effects, footsteps and camera shake, driven by combat / boss events.
 const shake = new CameraShake();
 const feedback = new CombatFeedback({ combat, character, boss, listener: camera, shake });
+const hitVfx = new HitVfx({ combat, sparks, flashes, scene, armoredIds: [boss.id] });
 
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
@@ -350,6 +340,7 @@ const flow = new GameFlow({
     for (const dummy of dummies) dummy.reset();
     lockOn.clear();
     feedback.onWorldReset();
+    hitVfx.clear();
     if (reason === 'respawn') thirdPerson.snap();
   },
   onRest: () => {
@@ -420,6 +411,9 @@ engine.update = (dt) => {
   for (const dummy of dummies) dummy.update(dt);
   grace.update(dt);
   sparks.update(dt);
+  flashes.update(dt, camera);
+  hitVfx.update(dt);
+  trailStyler.update(dt);
   hitbox.update();
   flaskProp.update(combat);
   healGlow = Math.max(0, healGlow - dt * 1.8);
@@ -452,6 +446,9 @@ import.meta.hot?.dispose(() => {
   offCombatEvents();
   offBossEvents();
   feedback.dispose();
+  hitVfx.dispose();
+  trailStyler.dispose();
+  flashes.dispose();
   boss.dispose();
   flow.dispose();
   flaskProp.dispose();
