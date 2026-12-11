@@ -239,6 +239,23 @@ export class SparkSystem {
     }
   }
 
+  /**
+   * Removes live particles (rest / respawn). Ambient embers, such as the Site of Grace's, are kept unless
+   * `includeAmbient` is true; emitters themselves are never touched.
+   */
+  clear(includeAmbient = false): void {
+    for (let i = 0; i < this.capacity; i++) {
+      const p = this.particles[i];
+      if (!p || !p.active) continue;
+      if (!includeAmbient && p.kind === 'ember') continue;
+      p.active = false;
+      this.mesh.setMatrixAt(i, ZERO_MATRIX);
+      this.mesh.setColorAt(i, BLACK);
+    }
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+
   dispose(): void {
     this.emitters.clear();
     this.mesh.removeFromParent();

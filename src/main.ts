@@ -18,6 +18,7 @@ import { CombatFeedback } from '@/game/CombatFeedback';
 import { HitVfx } from '@/game/HitVfx';
 import { BossVfx } from '@/game/BossVfx';
 import { HealVfx } from '@/game/HealVfx';
+import { BossPhaseVfx } from '@/game/BossPhaseVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
@@ -298,8 +299,19 @@ const hitVfx = new HitVfx({ combat, sparks, flashes, scene, armoredIds: [boss.id
 const healVfx = new HealVfx({ combat, sparks, flashes, waves });
 // The boss .glb has no weapon trail of its own; the placeholder rig keeps its built-in one.
 const bossTrail = bossActor
-  ? new BossTrail(scene, boss, bossActor.anchor('weaponGrip'), { isFrozen: () => combat.isInHitstop })
+  ? new BossTrail(scene, boss, bossActor.anchor('weaponGrip'), { isFrozen: () => combat.isInHitstop, sparks })
   : null;
+// Phase 2 (below 50% HP): roar, chest core, ignited blade and aura. Resets itself with the boss.
+const bossPhaseVfx = new BossPhaseVfx({
+  boss,
+  sparks,
+  flashes,
+  waves,
+  scene,
+  camera,
+  trail: bossTrail,
+  isFrozen: () => combat.isInHitstop,
+});
 const bossVfx = new BossVfx({ boss, sparks, flashes, waves, scene, isFrozen: () => combat.isInHitstop });
 
 const offBossEvents = boss.onEvent((e) => {
@@ -312,6 +324,9 @@ const offBossEvents = boss.onEvent((e) => {
       break;
     case 'staggered':
       hud.log('BOSS STAGGERED - punish!');
+      break;
+    case 'phaseTransition':
+      hud.log('BOSS ENRAGED - PHASE 2');
       break;
     case 'recovered':
       hud.log('boss recovers');
@@ -339,7 +354,12 @@ const flow = new GameFlow({
     lockOn.clear();
     feedback.onWorldReset();
     hitVfx.clear();
+    healVfx.clear();
     bossVfx.clear();
+    bossPhaseVfx.clear();
+    bossTrail?.clear();
+    sparks.clear();
+    waves.clear();
     if (reason === 'respawn') thirdPerson.snap();
   },
   onRest: () => {
@@ -416,6 +436,7 @@ engine.update = (dt) => {
   flashes.update(dt, camera);
   waves.update(dt);
   bossVfx.update(dt);
+  bossPhaseVfx.update(dt);
   hitVfx.update(dt);
   healVfx.update(dt);
   bossTrail?.update(dt);
@@ -458,6 +479,7 @@ import.meta.hot?.dispose(() => {
   graceAura.dispose();
   audioControls.destroy();
   bossVfx.dispose();
+  bossPhaseVfx.dispose();
   waves.dispose();
   trailStyler.dispose();
   flashes.dispose();

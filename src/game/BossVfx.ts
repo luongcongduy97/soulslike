@@ -116,6 +116,10 @@ export class BossVfx {
       case 'attackStarted':
         this.telegraph = null;
         break;
+      case 'phaseTransition':
+        this.telegraph = null;
+        this.staggered = false;
+        break;
       case 'strike':
         this.onStrike(e.attack, e.point);
         break;
@@ -151,13 +155,16 @@ export class BossVfx {
   /** Overhead slam: double shockwave, ground flash, radial sparks and rising embers. */
   private slamEffect(point: THREE.Vector3, radius: number): void {
     const { sparks, flashes, waves } = this.o;
-    waves.spawn(point, { radius: radius * 1.15, life: 0.45, color: 0xffa14a, intensity: 3.2 });
-    waves.spawn(point, { radius: radius * 2.1, life: 0.85, color: 0xff6a2a, intensity: 1.4 });
+    // Phase 2: a fire slam. `radius` already includes the tuned hit size; the rings, sparks and light grow with it.
+    const fire = this.o.boss.phase === 2;
+    waves.spawn(point, { radius: radius * 1.15, life: 0.45, color: 0xffa14a, intensity: fire ? 4.2 : 3.2 });
+    waves.spawn(point, { radius: radius * 2.1, life: 0.85, color: 0xff6a2a, intensity: fire ? 2 : 1.4 });
+    if (fire) waves.spawn(point, { radius: radius * 3.2, life: 1.3, color: 0xff3a1a, intensity: 1.5 });
 
     this.origin.set(point.x, point.y + 0.3, point.z);
-    flashes.spawn(this.origin, { size: 2.4, life: 0.2, color: 0xffc27a, intensity: 3.6 });
+    flashes.spawn(this.origin, { size: fire ? 3.4 : 2.4, life: 0.2, color: 0xffc27a, intensity: fire ? 4.6 : 3.6 });
     sparks.burst(this.origin, UP, {
-      count: 46,
+      count: fire ? 70 : 46,
       speed: [3, 9],
       spread: 1.5,
       life: [0.3, 0.7],
@@ -167,7 +174,7 @@ export class BossVfx {
       intensity: 3.4,
     });
     sparks.burst(this.origin, UP, {
-      count: 24,
+      count: fire ? 44 : 24,
       speed: [0.8, 2.5],
       spread: 1.0,
       life: [0.9, 1.8],
@@ -177,7 +184,7 @@ export class BossVfx {
       intensity: 2.2,
       gravity: -0.2,
     });
-    this.pulseImpact(this.origin, 80);
+    this.pulseImpact(this.origin, fire ? 125 : 80);
   }
 
   /** Wide sweep: sparks fanned along the whole arc at ground level. */

@@ -1,4 +1,5 @@
 // src/entities/bosses/BossSkin.ts
+import * as THREE from 'three/webgpu';
 import type { Material } from 'three/webgpu';
 import type { MaterialRemap } from '@/assets/ModelLoader';
 import { isStandardMaterial } from '@/assets/TextureUtils';
@@ -14,8 +15,12 @@ import type { EnemyMaterialHandle, EnemyMaterialOptions } from '@/rendering/shad
  *
  * Pass `skin.remap` as `AnimatedActorOptions.remapMaterial`.
  */
+/** Rim light colour at full phase-2 ignition. */
+const IGNITED_RIM = new THREE.Color(0xff6a2a);
+
 export class BossSkin {
   private readonly handles = new Map<Material, EnemyMaterialHandle>();
+  private readonly baseRim = new Map<EnemyMaterialHandle, { color: THREE.Color; intensity: number }>();
   private readonly options: EnemyMaterialOptions;
 
   constructor(options: EnemyMaterialOptions = {}) {
@@ -67,6 +72,23 @@ export class BossSkin {
     return true;
   }
 
+  /**
+   * Phase-2 ignition, 0 (off) to 1 (full): lerps every material's rim light toward a hot orange and boosts it.
+   * The original rim values are remembered the first time, so 0 restores them exactly.
+   */
+  setIgnition(amount: number): void {
+    const a = THREE.MathUtils.clamp(amount, 0, 1);
+    for (const handle of this.handles.values()) {
+      let base = this.baseRim.get(handle);
+      if (!base) {
+        base = { color: handle.uniforms.uRimColor.value.clone(), intensity: handle.uniforms.uRimIntensity.value };
+        this.baseRim.set(handle, base);
+      }
+      handle.uniforms.uRimColor.value.copy(base.color).lerp(IGNITED_RIM, a);
+      handle.uniforms.uRimIntensity.value = base.intensity * (1 + 1.6 * a);
+    }
+  }
+
   trigger(strength = 1): void {
     for (const handle of this.handles.values()) handle.trigger(strength);
   }
@@ -90,5 +112,6 @@ export class BossSkin {
   dispose(): void {
     for (const handle of this.handles.values()) handle.dispose();
     this.handles.clear();
+    this.baseRim.clear();
   }
 }

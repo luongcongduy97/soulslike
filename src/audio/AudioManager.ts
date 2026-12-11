@@ -36,6 +36,7 @@ export class AudioManager {
   private activeVoices = 0;
 
   private readonly lastPlayed = new Map<SfxId, number>();
+  private readonly voices = new Set<{ readonly id: SfxId; readonly gain: GainNode }>();
   private readonly listeners = new Set<AudioListener>();
 
   private readonly onGesture = (): void => {
@@ -149,12 +150,31 @@ export class AudioManager {
     recipe.play(runtime, ctx.currentTime + 0.005, pitch);
 
     this.activeVoices += 1;
+    const entry = { id, gain: voice };
+    this.voices.add(entry);
     const owned = panner;
     window.setTimeout(() => {
       this.activeVoices -= 1;
+      this.voices.delete(entry);
       voice.disconnect();
       if (owned) owned.disconnect();
     }, (recipe.duration + 0.2) * 1000);
+  }
+
+  /**
+   * Fades out sounds that are still playing: only the given ids, or everything when `ids` is omitted. Used when the
+   * world resets so a boss roar or a stinger never carries over into the next attempt.
+   */
+  stop(ids?: readonly SfxId[], fadeSeconds = 0.12): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const entry of this.voices) {
+      if (ids && !ids.includes(entry.id)) continue;
+      entry.gain.gain.cancelScheduledValues(now);
+      entry.gain.gain.setTargetAtTime(0, now, Math.max(fadeSeconds, 0.01) / 3);
+      this.voices.delete(entry);
+    }
   }
 
   private isRunning(ctx: AudioContext): boolean {

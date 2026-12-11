@@ -263,6 +263,10 @@ export class BossRig {
     } else if (state === 'recovery' && attack) {
       const p = clamp01(frame.stateTime / attack.recoveryTime);
       lerpPose(this.pose, this.posesOf(attack).strike, REST, easeInOut(p));
+    } else if (state === 'roar') {
+      // Phase-2 roar: sword hoisted overhead while the armour heats up.
+      lerpPose(this.pose, this.pose, (ATTACK_POSES['slam'] ?? SWEEP).windup, 1 - Math.exp(-6 * dt));
+      glow = clamp01(frame.stateTime / 2);
     } else {
       const goal = state === 'stagger' || state === 'dead' ? STAGGER_POSE : REST;
       lerpPose(this.pose, this.pose, goal, 1 - Math.exp(-8 * dt));

@@ -65,6 +65,12 @@ export class HealVfx {
     }
   }
 
+  /** Stops any drink in progress (rest / respawn). */
+  clear(): void {
+    this.active = false;
+    this.acc = 0;
+  }
+
   dispose(): void {
     this.off();
   }

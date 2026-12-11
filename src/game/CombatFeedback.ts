@@ -80,6 +80,8 @@ export class CombatFeedback {
     this.swingPending = false;
     this.bossPrevValid = false;
     this.o.shake.clear();
+    // Let nothing from the last attempt ring on: boss roars, telegraphs, the death or victory sting.
+    audio.stop(undefined, 0.15);
   }
 
   dispose(): void {
@@ -193,11 +195,16 @@ export class CombatFeedback {
         shake.add(0.3 * this.nearness(boss.position));
         break;
       case 'telegraph':
-        this.playAt('bossTelegraph', boss.position, 1, e.attack.id === 'slam' ? 0.85 : e.attack.id === 'thrust' ? 1.1 : 1);
+        this.playAt(
+          'bossTelegraph',
+          boss.position,
+          1,
+          (e.attack.id === 'slam' ? 0.85 : e.attack.id === 'thrust' ? 1.1 : 1) * (boss.phase === 2 ? 0.92 : 1),
+        );
         break;
       case 'attackStarted': {
         const attack = e.attack;
-        const pitch = attack.id === 'thrust' ? 0.8 : attack.id === 'slam' ? 0.55 : 0.65;
+        const pitch = (attack.id === 'thrust' ? 0.8 : attack.id === 'slam' ? 0.55 : 0.65) * (boss.phase === 2 ? 0.92 : 1);
         this.schedule(Math.max(0, attack.swingStart - 0.04) * 1000, () => {
           if (boss.state === 'attack') this.playAt('swordSwingHeavy', boss.position, 1.3, pitch);
         });
@@ -206,10 +213,26 @@ export class CombatFeedback {
       case 'strike':
         if (e.attack.id === 'slam') {
           this.playAt('bossSlam', e.point, 1);
-          shake.add(0.6 * this.nearness(e.point));
+          shake.add((boss.phase === 2 ? 0.8 : 0.6) * this.nearness(e.point));
         } else {
           shake.add(0.18 * this.nearness(e.point));
         }
+        break;
+      case 'phaseTransition':
+        // Cut anything left from the interrupted attack, then the long roar under a rising growl.
+        audio.stop(['bossTelegraph', 'swordSwingHeavy'], 0.08);
+        this.clearTimers();
+        this.playAt('bossRoar', boss.position, 1.4, 0.8);
+        this.playAt('bossTelegraph', boss.position, 0.9, 0.6);
+        shake.add(0.12 * this.nearness(boss.position));
+        this.schedule(e.burstTime * 500, () => shake.add(0.15 * this.nearness(boss.position)));
+        break;
+      case 'phaseBurst':
+        // The core detonates: slam boom, a second higher roar layered on the first, and a deep stagger thud.
+        this.playAt('bossSlam', boss.position, 1.4, 0.7);
+        this.playAt('bossRoar', boss.position, 1.2, 1.05);
+        this.playAt('stagger', boss.position, 0.9, 0.5);
+        shake.add(0.55 * this.nearness(boss.position));
         break;
       case 'staggered':
         this.clearTimers();
@@ -218,6 +241,8 @@ export class CombatFeedback {
         break;
       case 'died':
         this.clearTimers();
+        // Phase-2 roars and wind-ups stop; only the death roar and the victory sting remain.
+        audio.stop(['bossTelegraph', 'bossRoar', 'bossSlam', 'swordSwingHeavy'], 0.1);
         this.playAt('bossRoar', boss.position, 1.1, 0.6);
         shake.add(0.5);
         this.schedule(1400, () => audio.play('victory'));

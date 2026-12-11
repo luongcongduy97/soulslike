@@ -4,7 +4,9 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import type { Damageable, DamageResult, DamageSource } from '@/combat/CombatTypes';
 import { createBossConfig } from '@/ai/BossTypes';
-import type { BossAttackConfig, BossConfig, BossEvent, BossState } from '@/ai/BossTypes';
+import type { BossAttackConfig, BossConfig, BossEvent, BossPhase, BossState } from '@/ai/BossTypes';
+import { buildPhase2Attacks } from '@/ai/BossPhase';
+import type { Phase2Attacks } from '@/ai/BossPhase';
 import type { AnimatedActor } from '@/character/AnimatedActor';
 import type { BossAnimState } from '@/assets/ModelSpecs';
 import { BossModelRig } from '@/entities/bosses/BossModelRig';
@@ -84,6 +86,13 @@ export class ArenaBoss implements Damageable {
   private verticalSpeed = 0;
   private grounded = false;
   private speed = 0;
+  private _phase: BossPhase = 1;
+  /** HP crossed the phase-2 threshold while staggered: the roar starts when the stagger ends. */
+  private phase2Pending = false;
+  private burstEmitted = false;
+  /** Follow-ups chained off the current attack sequence (phase 2). */
+  private chainDepth = 0;
+  private readonly phase2Attacks: Phase2Attacks;
 
   constructor(physics: PhysicsWorld, scene: THREE.Object3D, target: Damageable, options: ArenaBossOptions) {
     this.physics = physics;
@@ -91,6 +100,7 @@ export class ArenaBoss implements Damageable {
     this.isFrozen = options.isFrozen;
     this.id = options.id ?? 'boss-warden';
     this.config = createBossConfig(options.config);
+    this.phase2Attacks = buildPhase2Attacks(this.config);
     this._hp = this.config.maxHp;
     this._poise = this.config.maxPoise;
     this.spawn.copy(options.position);
@@ -105,6 +115,7 @@ export class ArenaBoss implements Damageable {
       staggerDuration: this.config.staggerDuration,
       chaseSpeed: this.config.chaseSpeed,
       strafeSpeed: this.config.strafeSpeed,
+      roarDuration: this.config.phase2.transitionDuration,
     });
     this.object = this.rig.root;
 
@@ -138,6 +149,9 @@ export class ArenaBoss implements Damageable {
   get isLockable(): boolean { return this._state !== 'dead'; }
   get isEngaged(): boolean { return this.engaged && this._state !== 'dead'; }
   get currentAttack(): BossAttackConfig | null { return this.attack; }
+  get phase(): BossPhase { return this._phase; }
+  /** HP at (or below) which phase 2 begins; handy for a boss-bar marker. */
+  get phase2Threshold(): number { return this.config.maxHp * this.config.phase2.hpFraction; }
   get facingYaw(): number { return this.yaw; }
 
   onEvent(listener: BossListener): () => void {
@@ -154,6 +168,10 @@ export class ArenaBoss implements Damageable {
     this.attack = null;
     this.engaged = false;
     this.cooldown = 0.6;
+    this._phase = 1;
+    this.phase2Pending = false;
+    this.burstEmitted = false;
+    this.chainDepth = 0;
     this.verticalSpeed = 0;
     this.velocity.set(0, 0, 0);
     this.yaw = this.spawnYaw;
@@ -177,11 +195,13 @@ export class ArenaBoss implements Damageable {
     if (!this.engaged) this.engage();
 
     const staggered = this._state === 'stagger';
+    // The phase-change roar is un-staggerable: poise is ignored until it ends.
+    const roaring = this._state === 'roar';
     result.applied = Math.min(this._hp, Math.max(0, amount) * (staggered ? this.config.staggerDamageMultiplier : 1));
     this._hp -= result.applied;
     this.rig.trigger(staggered ? 1 : 0.7);
 
-    if (!staggered) {
+    if (!staggered && !roaring) {
       this._poise -= poiseDamage;
       this.poiseDelay = this.config.poiseRegenDelay;
     }
@@ -189,10 +209,12 @@ export class ArenaBoss implements Damageable {
     if (this._hp <= 0) {
       result.killed = true;
       this.die();
-    } else if (!staggered && this._poise <= 0) {
+    } else if (!staggered && !roaring && this._poise <= 0) {
       result.staggered = true;
       this.enterStagger();
     }
+
+    if (this._hp > 0 && this._phase === 1 && this._hp <= this.phase2Threshold) this.requestPhase2();
 
     this.emit({ type: 'damaged', amount: result.applied, result });
     return result;
@@ -254,6 +276,9 @@ export class ArenaBoss implements Damageable {
       case 'recovery':
         this.updateRecovery();
         break;
+      case 'roar':
+        this.updateRoar(dt);
+        break;
       case 'stagger':
         this.updateStagger();
         break;
@@ -282,6 +307,7 @@ export class ArenaBoss implements Damageable {
 
   private updateLocomotion(dt: number): void {
     const c = this.config;
+    const speedScale = this._phase === 2 ? c.phase2.moveSpeedScale : 1;
     if (!this.target.isAlive) {
       this.engaged = false;
       this.setState('idle');
@@ -307,7 +333,7 @@ export class ArenaBoss implements Damageable {
 
     if (dist > maxRange) {
       this.setState('chase');
-      this.velocity.set(fx * c.chaseSpeed, 0, fz * c.chaseSpeed);
+      this.velocity.set(fx * c.chaseSpeed * speedScale, 0, fz * c.chaseSpeed * speedScale);
       return;
     }
 
@@ -321,9 +347,9 @@ export class ArenaBoss implements Damageable {
     const tangentZ = -Math.sin(this.yaw) * this.strafeDir;
     const radial = dist < minRange ? -0.8 : 0;
     this.velocity.set(
-      (tangentX + fx * radial) * c.strafeSpeed,
+      (tangentX + fx * radial) * c.strafeSpeed * speedScale,
       0,
-      (tangentZ + fz * radial) * c.strafeSpeed,
+      (tangentZ + fz * radial) * c.strafeSpeed * speedScale,
     );
   }
 
@@ -346,10 +372,12 @@ export class ArenaBoss implements Damageable {
   }
 
   private beginTelegraph(attack: BossAttackConfig): void {
-    this.attack = attack;
+    // Phase 2 swaps in the tuned copy (same id), so the rig, VFX and audio all see the faster recovery and wider slam.
+    this.attack = this._phase === 2 ? (this.phase2Attacks.standard.get(attack.id) ?? attack) : attack;
+    this.chainDepth = 0;
     this.aimYaw = this.yaw;
     this.setState('telegraph');
-    this.emit({ type: 'telegraph', attack });
+    this.emit({ type: 'telegraph', attack: this.attack, chain: 0 });
   }
 
   private updateTelegraph(dt: number): void {
@@ -400,14 +428,15 @@ export class ArenaBoss implements Damageable {
       this.emit({ type: 'hitTarget', attack: a, result });
     }
 
-    if (t >= a.duration) this.setState('recovery');
+    if (t >= a.duration) this.finishAttack(a);
   }
 
   private updateRecovery(): void {
     const a = this.attack;
     if (!a || this.stateTime >= a.recoveryTime) {
       this.attack = null;
-      this.cooldown = range(this.config.attackCooldown);
+      const pacing = this._phase === 2 ? this.config.phase2.cooldownScale : 1;
+      this.cooldown = range(this.config.attackCooldown) * pacing;
       this.setState(this.target.isAlive ? 'strafe' : 'idle');
     }
   }
@@ -418,6 +447,7 @@ export class ArenaBoss implements Damageable {
       this.cooldown = 0.5;
       this.setState('strafe');
       this.emit({ type: 'recovered' });
+      if (this.phase2Pending) this.beginPhaseTransition();
     }
   }
 
@@ -430,6 +460,7 @@ export class ArenaBoss implements Damageable {
 
   private die(): void {
     this.attack = null;
+    this.phase2Pending = false;
     this._hp = 0;
     this.setState('dead');
     this.collider.setEnabled(false);
@@ -442,6 +473,79 @@ export class ArenaBoss implements Damageable {
     if (this._state === 'stagger' || this._poise >= this.config.maxPoise) return;
     if (this.poiseDelay > 0) this.poiseDelay -= dt;
     else this._poise = Math.min(this.config.maxPoise, this._poise + this.config.poiseRegenPerSec * dt);
+  }
+
+  // --- Phase 2 --------------------------------------------------------------
+
+  /** HP crossed the threshold: roar now, or right after the current stagger so the player keeps their punish window. */
+  private requestPhase2(): void {
+    if (this._state === 'stagger') {
+      this.phase2Pending = true;
+      return;
+    }
+    this.beginPhaseTransition();
+  }
+
+  private beginPhaseTransition(): void {
+    const p = this.config.phase2;
+    this._phase = 2;
+    this.phase2Pending = false;
+    this.attack = null;
+    this.chainDepth = 0;
+    this.burstEmitted = false;
+    this._poise = this.config.maxPoise;
+    this.engaged = true;
+    this.setState('roar');
+    this.emit({ type: 'phaseTransition', phase: 2, duration: p.transitionDuration, burstTime: p.burstTime });
+  }
+
+  private updateRoar(dt: number): void {
+    const p = this.config.phase2;
+    if (!this.target.isAlive) {
+      this.engaged = false;
+      this.setState('idle');
+      return;
+    }
+    // Squares up to the player while roaring, slowly enough to stay readable.
+    this.yaw = turnToward(this.yaw, this.yawToTarget(), this.config.telegraphTurnRate * 0.6 * dt);
+    if (!this.burstEmitted && this.stateTime >= p.burstTime) {
+      this.burstEmitted = true;
+      this.emit({ type: 'phaseBurst', phase: 2 });
+    }
+    if (this.stateTime >= p.transitionDuration) {
+      this.cooldown = 0.45;
+      this.setState('strafe');
+    }
+  }
+
+  /** End of an attack: in phase 2 it may roll straight into a follow-up instead of the recovery window. */
+  private finishAttack(a: BossAttackConfig): void {
+    const next = this.pickChainFollowUp(a);
+    if (!next) {
+      this.setState('recovery');
+      return;
+    }
+    this.chainDepth += 1;
+    this.attack = next;
+    this.aimYaw = this.yaw;
+    this.setState('telegraph');
+    this.emit({ type: 'telegraph', attack: next, chain: this.chainDepth });
+  }
+
+  private pickChainFollowUp(a: BossAttackConfig): BossAttackConfig | null {
+    const p = this.config.phase2;
+    if (this._phase !== 2 || !this.target.isAlive || this.chainDepth >= p.maxChain) return null;
+    const follows = p.chains[a.id];
+    if (!follows || follows.length === 0) return null;
+    if (Math.random() >= p.chainChance * Math.pow(p.chainFalloff, this.chainDepth)) return null;
+
+    const dist = this.flatDistance();
+    const candidates: BossAttackConfig[] = [];
+    for (const id of follows) {
+      const follow = this.phase2Attacks.chained.get(id);
+      if (follow && dist >= follow.minRange && dist <= follow.maxRange) candidates.push(follow);
+    }
+    return candidates[Math.floor(Math.random() * candidates.length)] ?? null;
   }
 
   // --- Hit detection --------------------------------------------------------

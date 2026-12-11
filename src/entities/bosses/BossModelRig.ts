@@ -16,6 +16,8 @@ export interface BossModelRigOptions {
   staggerDuration: number;
   chaseSpeed: number;
   strafeSpeed: number;
+  /** Length of the phase-2 transition roar; drives the glow ramp and fits the roar clip. Default 2. */
+  roarDuration?: number;
 }
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
@@ -56,10 +58,16 @@ export class BossModelRig {
     if (!this.actor) return;
     this.lastState = null;
     this.skin?.resetDissolve();
+    this.skin?.setIgnition(0);
     this.skin?.setTelegraph(0);
     this.actor.root.visible = true;
     this.actor.rig.timeScale = 1;
     this.actor.rig.fadeTo('idle', { fade: 0, restart: true });
+  }
+
+  /** Phase-2 ignition, 0 (off) to 1 (full): shifts the model's rim light hot and bright. Model only. */
+  setIgnition(amount: number): void {
+    this.skin?.setIgnition(amount);
   }
 
   trigger(strength = 1): void {
@@ -83,7 +91,12 @@ export class BossModelRig {
     this.sync(actor, frame);
 
     const attack = frame.attack;
-    const telegraph = frame.state === 'telegraph' && attack ? clamp(frame.stateTime / attack.telegraphTime, 0, 1) : 0;
+    const roarDuration = Math.max(this.options.roarDuration ?? 2, 1e-3);
+    const telegraph = frame.state === 'telegraph' && attack
+      ? clamp(frame.stateTime / attack.telegraphTime, 0, 1)
+      : frame.state === 'roar'
+        ? clamp(frame.stateTime / roarDuration, 0, 1)
+        : 0;
     this.skin?.setTelegraph(telegraph);
     this.skin?.update(dt);
     actor.update(dt);
@@ -94,6 +107,11 @@ export class BossModelRig {
     this.placeholder.dispose();
     this.actor?.dispose();
     this.skin?.dispose();
+  }
+
+  /** Clip variant of an attack. Matched by id because phase 2 swaps in tuned copies of the attack configs. */
+  private variantOf(attack: BossAttackConfig): number {
+    return Math.max(0, this.options.attacks.findIndex((a) => a.id === attack.id));
   }
 
   private sync(actor: AnimatedActor<BossAnimState>, frame: BossRigFrame): void {
@@ -108,7 +126,7 @@ export class BossModelRig {
           rig.fadeTo('telegraph', {
             restart: true,
             duration: attack?.telegraphTime,
-            variant: attack ? Math.max(0, this.options.attacks.indexOf(attack)) : 0,
+            variant: attack ? this.variantOf(attack) : 0,
           });
           break;
         case 'attack': {
@@ -116,7 +134,7 @@ export class BossModelRig {
           rig.fadeTo('attack', {
             restart: true,
             duration,
-            variant: attack ? Math.max(0, this.options.attacks.indexOf(attack)) : 0,
+            variant: attack ? this.variantOf(attack) : 0,
             // The boss's own hit window is the source of truth for the "active" window.
             windows:
               attack && duration && duration > 0
@@ -125,6 +143,10 @@ export class BossModelRig {
           });
           break;
         }
+        case 'roar':
+          // No dedicated clip: the first telegraph clip (a 'roar' alias is picked up if the model has one) fitted to the roar.
+          rig.fadeTo('telegraph', { restart: true, duration: this.options.roarDuration ?? 2, variant: 0 });
+          break;
         case 'recovery':
           rig.fadeTo('recovery', { restart: true, duration: attack?.recoveryTime });
           break;

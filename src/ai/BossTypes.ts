@@ -2,7 +2,8 @@
 import type * as THREE from 'three/webgpu';
 import type { DamageResult } from '@/combat/CombatTypes';
 
-export type BossState = 'idle' | 'chase' | 'strafe' | 'telegraph' | 'attack' | 'recovery' | 'stagger' | 'dead';
+export type BossState = 'idle' | 'chase' | 'strafe' | 'telegraph' | 'attack' | 'recovery' | 'roar' | 'stagger' | 'dead';
+export type BossPhase = 1 | 2;
 
 /** Flat (XZ) hit shapes, all measured from the boss centre along its locked aim direction. */
 export type BossHitShape =
@@ -36,6 +37,38 @@ export interface BossAttackConfig {
   readonly shape: BossHitShape;
 }
 
+/** Per-attack tuning applied in phase 2. Omitted fields mean "unchanged". */
+export interface BossAttackScale {
+  readonly damage?: number;
+  readonly poise?: number;
+  /** Multiplier on the hit shape's reach: arc range, circle radius or line length. */
+  readonly size?: number;
+}
+
+export interface BossPhase2Config {
+  /** Phase 2 starts when HP falls to this fraction of max HP. */
+  readonly hpFraction: number;
+  /** Length of the transition roar, and how far into it the burst fires (seconds). */
+  readonly transitionDuration: number;
+  readonly burstTime: number;
+  /** Multiplier on every attack's recovery time (below 1 = faster, ~0.82 is 18% faster). */
+  readonly recoveryScale: number;
+  /** Multiplier on the pause between attacks. */
+  readonly cooldownScale: number;
+  /** Multiplier on chase and strafe speed. */
+  readonly moveSpeedScale: number;
+  /** Chance a finished attack chains straight into a follow-up; each further link multiplies it by `chainFalloff`. */
+  readonly chainChance: number;
+  readonly chainFalloff: number;
+  /** Most follow-ups in a row. */
+  readonly maxChain: number;
+  /** Wind-up multiplier for chained follow-ups (they are quicker, but always still telegraphed). */
+  readonly chainTelegraphScale: number;
+  /** Which attacks may follow which, by attack id. Attacks not listed never chain. */
+  readonly chains: Readonly<Record<string, readonly string[]>>;
+  readonly attackScale: Readonly<Record<string, BossAttackScale>>;
+}
+
 export interface BossConfig {
   name: string;
   maxHp: number;
@@ -58,6 +91,7 @@ export interface BossConfig {
   strafeSwitchTime: readonly [min: number, max: number];
   verticalReach: number;
   dissolveDuration: number;
+  phase2: BossPhase2Config;
   attacks: readonly BossAttackConfig[];
 }
 
@@ -80,6 +114,20 @@ export const DEFAULT_BOSS_CONFIG: BossConfig = {
   strafeSwitchTime: [1.5, 3.0],
   verticalReach: 1.8,
   dissolveDuration: 2.4,
+  phase2: {
+    hpFraction: 0.5,
+    transitionDuration: 2.2,
+    burstTime: 1.1,
+    recoveryScale: 0.82,
+    cooldownScale: 0.8,
+    moveSpeedScale: 1.1,
+    chainChance: 0.6,
+    chainFalloff: 0.6,
+    maxChain: 2,
+    chainTelegraphScale: 0.6,
+    chains: { sweep: ['slam', 'sweep'], thrust: ['slam'] },
+    attackScale: { slam: { damage: 1.15, poise: 1.2, size: 1.27 } },
+  },
   attacks: [
     {
       id: 'sweep', label: 'Wide Sweep', minRange: 0, maxRange: 4.2, weight: 3,
@@ -116,13 +164,27 @@ export const createBossConfig = (overrides: Partial<BossConfig> = {}): BossConfi
       throw new Error(`Boss attack "${a.id}" has an invalid swing window`);
     }
   }
+  const p = config.phase2;
+  if (!(p.hpFraction > 0 && p.hpFraction < 1)) throw new Error('BossConfig.phase2.hpFraction must be between 0 and 1');
+  if (p.burstTime < 0 || p.burstTime >= p.transitionDuration) {
+    throw new Error('BossConfig.phase2.burstTime must be inside the transition');
+  }
+  if (p.chainTelegraphScale <= 0 || p.recoveryScale <= 0) throw new Error('BossConfig.phase2 scales must be positive');
+  const ids = new Set(config.attacks.map((a) => a.id));
+  for (const [from, follows] of Object.entries(p.chains)) {
+    if (!ids.has(from)) throw new Error(`BossConfig.phase2.chains: unknown attack "${from}"`);
+    for (const to of follows) {
+      if (!ids.has(to)) throw new Error(`BossConfig.phase2.chains: unknown follow-up "${to}"`);
+    }
+  }
   return config;
 };
 
 export type BossEvent =
   | { type: 'aggro' }
   | { type: 'stateChanged'; from: BossState; to: BossState }
-  | { type: 'telegraph'; attack: BossAttackConfig }
+  /** `chain` is 0 for a fresh attack and 1+ for a phase-2 follow-up chained straight off the previous attack. */
+  | { type: 'telegraph'; attack: BossAttackConfig; chain?: number }
   | { type: 'attackStarted'; attack: BossAttackConfig }
   /** Fired when the hit window opens; `point` is the ground impact point for VFX. */
   | { type: 'strike'; attack: BossAttackConfig; point: THREE.Vector3 }
@@ -131,4 +193,8 @@ export type BossEvent =
   | { type: 'staggered' }
   | { type: 'recovered' }
   | { type: 'died' }
+  /** Phase change begins: the boss stops what it is doing and roars for `duration` seconds. */
+  | { type: 'phaseTransition'; phase: BossPhase; duration: number; burstTime: number }
+  /** The roar's burst moment (`burstTime` into the transition): ignition, shockwave, camera shake. */
+  | { type: 'phaseBurst'; phase: BossPhase }
   | { type: 'reset' };
