@@ -61,6 +61,7 @@ const DEFAULT_CONTROLS: readonly ControlEntry[] = [
   ['Z / X', 'Switch target'],
   ['Mouse drag / IJKL', 'Look'],
   ['H', 'Toggle controls'],
+  ['M', 'Mute / unmute audio'],
   ['P / B / O', 'Debug: test hit / reset boss / heal'],
 ];
 
@@ -112,6 +113,7 @@ const STYLE = `
 .gh-controls.gh-open .gh-controls-list{display:block}
 .gh-controls-row{display:flex;gap:14px;line-height:1.55}
 .gh-controls-row b{min-width:170px;font-weight:600;color:#e6c27a}
+.gh-toolbar{position:absolute;right:24px;top:20px;display:flex;align-items:center;gap:10px;pointer-events:auto}
 `;
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
@@ -163,6 +165,9 @@ interface LogLine {
 
 /** Dark-fantasy HUD overlay built from plain DOM and one injected stylesheet. */
 export class GameHUD {
+  /** Top-right strip for small interactive widgets such as the audio controls. Receives pointer events. */
+  readonly toolbar: HTMLDivElement;
+
   private readonly style: HTMLStyleElement;
   private readonly root: HTMLDivElement;
   private readonly flaskName: string;
@@ -238,6 +243,7 @@ export class GameHUD {
     this.bannerText = el('div', 'gh-banner-text', this.bannerEl);
     this.fadeEl = el('div', 'gh-fade', this.root);
 
+    this.toolbar = el('div', 'gh-toolbar', this.root);
     this.controlsEl = el('div', 'gh-controls', this.root);
     el('div', 'gh-controls-title', this.controlsEl, '[H] Controls');
     const list = el('div', 'gh-controls-list', this.controlsEl);

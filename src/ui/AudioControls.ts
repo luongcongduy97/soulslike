@@ -5,6 +5,8 @@ import type { AudioState } from '../audio/AudioTypes';
 export type ControlsCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
 
 export interface AudioControlsOptions {
+  /** Render in normal flow inside `parent` (e.g. `GameHUD.toolbar`) instead of fixed to a screen corner. */
+  readonly inline?: boolean;
   readonly corner?: ControlsCorner;
   /** KeyboardEvent.code for the mute shortcut. Pass null to disable. Default 'KeyM'. */
   readonly muteKey?: string | null;
@@ -22,6 +24,9 @@ const CSS = `
 .sl-audio{position:fixed;z-index:60;display:flex;align-items:center;gap:8px;padding:6px 10px;
   background:rgba(12,10,8,.55);border:1px solid rgba(201,162,88,.35);border-radius:4px;
   color:#d8c9a3;backdrop-filter:blur(4px);user-select:none;pointer-events:auto}
+.sl-audio--inline{position:relative;gap:8px;padding:4px 8px;border-radius:0;color:#e6dcc8;background:rgba(8,6,6,.8);
+  border:1px solid rgba(214,190,140,.5);box-shadow:0 0 0 1px rgba(0,0,0,.85),inset 0 0 6px rgba(0,0,0,.9);backdrop-filter:none}
+.sl-audio--inline .sl-audio__slider{accent-color:#d9b45a}
 .sl-audio--top-right{top:12px;right:12px}
 .sl-audio--top-left{top:12px;left:12px}
 .sl-audio--bottom-right{bottom:12px;right:12px}
@@ -63,7 +68,7 @@ export class AudioControls {
     injectStyle();
 
     const root = document.createElement('div');
-    root.className = `sl-audio sl-audio--${options.corner ?? 'top-right'}`;
+    root.className = options.inline ? 'sl-audio sl-audio--inline' : `sl-audio sl-audio--${options.corner ?? 'top-right'}`;
 
     const button = document.createElement('button');
     button.type = 'button';

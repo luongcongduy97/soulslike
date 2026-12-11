@@ -22,6 +22,8 @@ export class SiteOfGrace {
   readonly group = new THREE.Group();
   readonly light: THREE.PointLight;
   readonly flame: GraceFlameHandle;
+  /** Temporary brightness multiplier for the flame and light (rest flare, proximity glow). 1 = normal. */
+  boost = 1;
 
   private readonly cards: THREE.Group;
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -82,10 +84,10 @@ export class SiteOfGrace {
     this.time += dt;
     const t = this.time + this.phase;
     const flicker = 0.82 + 0.1 * Math.sin(t * 11.3) + 0.06 * Math.sin(t * 23.7) + 0.04 * Math.sin(t * 5.1);
-    this.light.intensity = this.baseLightIntensity * flicker;
+    this.light.intensity = this.baseLightIntensity * flicker * this.boost;
     this.light.position.x = Math.sin(t * 9) * 0.03;
     this.light.position.z = Math.cos(t * 7.7) * 0.03;
-    this.flame.uniforms.uIntensity.value = this.baseFlameIntensity * (0.9 + (flicker - 0.82) * 0.8);
+    this.flame.uniforms.uIntensity.value = this.baseFlameIntensity * (0.9 + (flicker - 0.82) * 0.8) * this.boost;
   }
 
   dispose(): void {

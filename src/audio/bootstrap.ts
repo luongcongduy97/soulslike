@@ -1,5 +1,4 @@
 // src/audio/bootstrap.ts
-import { AudioControls } from '../ui/AudioControls';
 import { audio } from './AudioManager';
 import { SFX_IDS } from './AudioTypes';
 import type { AudioState, SfxId, SfxOptions } from './AudioTypes';
@@ -23,8 +22,6 @@ function sleep(ms: number): Promise<void> {
     window.setTimeout(resolve, ms);
   });
 }
-
-new AudioControls(audio);
 
 window.__audio = {
   ids: SFX_IDS,

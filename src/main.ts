@@ -17,9 +17,14 @@ import { GameFlow } from '@/game/GameFlow';
 import { CombatFeedback } from '@/game/CombatFeedback';
 import { HitVfx } from '@/game/HitVfx';
 import { BossVfx } from '@/game/BossVfx';
+import { HealVfx } from '@/game/HealVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
+import { GraceAura } from '@/world/GraceAura';
+import { BossTrail } from '@/entities/bosses/BossTrail';
+import { audio } from '@/audio';
+import { AudioControls } from '@/ui/AudioControls';
 import { SparkSystem } from '@/rendering/SparkSystem';
 import { ImpactFlash } from '@/rendering/ImpactFlash';
 import { ShockwaveRing } from '@/rendering/ShockwaveRing';
@@ -175,6 +180,7 @@ thirdPerson.snap();
 const combat = new CombatController(physics, character);
 character.motionOverride = combat.motion;
 const hud = new GameHUD();
+const audioControls = new AudioControls(audio, { parent: hud.toolbar, inline: true });
 const hitbox = new HitboxVisualizer(scene, combat, hero);
 const aimPoint = new THREE.Vector3();
 
@@ -195,6 +201,7 @@ const trailStyler = new TrailStyler(combat, swordRig.trail);
 const graceBase = new THREE.Vector3(-2.5, 0, 0.5);
 const grace = new SiteOfGrace(scene, graceBase);
 const graceEmbers = sparks.addAmbientEmitter(new THREE.Vector3(graceBase.x, 0.2, graceBase.z), { radius: 0.45 });
+const graceAura = new GraceAura(scene, grace, sparks, waves);
 
 const flaskProp = new FlaskProp(hero);
 if (heroActor.usingModel && heroActor.hasAnchor('flaskGrip')) flaskProp.mountOn(heroActor.anchor('flaskGrip'));
@@ -233,16 +240,6 @@ const offCombatEvents = combat.onEvent((e) => {
       hud.log(`+${e.amount.toFixed(0)} HP`);
       hud.flashHeal();
       healGlow = 1;
-      sparkOrigin.set(combat.position.x, combat.position.y - 0.4, combat.position.z);
-      sparks.burst(sparkOrigin, sparkDirection.set(0, 1, 0), {
-        count: 30,
-        speed: [1.2, 3.6],
-        spread: 0.6,
-        life: [0.5, 1.0],
-        gravity: 0.15,
-        color: 0xffd27a,
-        hotColor: 0xff4a3a,
-      });
       break;
     }
     case 'flaskDenied':
@@ -298,6 +295,11 @@ boss.onRespawned = () => lockOn.register(boss);
 const shake = new CameraShake();
 const feedback = new CombatFeedback({ combat, character, boss, listener: camera, shake });
 const hitVfx = new HitVfx({ combat, sparks, flashes, scene, armoredIds: [boss.id] });
+const healVfx = new HealVfx({ combat, sparks, flashes, waves });
+// The boss .glb has no weapon trail of its own; the placeholder rig keeps its built-in one.
+const bossTrail = bossActor
+  ? new BossTrail(scene, boss, bossActor.anchor('weaponGrip'), { isFrozen: () => combat.isInHitstop })
+  : null;
 const bossVfx = new BossVfx({ boss, sparks, flashes, waves, scene, isFrozen: () => combat.isInHitstop });
 
 const offBossEvents = boss.onEvent((e) => {
@@ -342,6 +344,7 @@ const flow = new GameFlow({
   },
   onRest: () => {
     feedback.onRest();
+    graceAura.rest();
     sparkOrigin.set(character.position.x, 0.3, character.position.z);
     sparks.burst(sparkOrigin, sparkDirection.set(0, 1, 0), {
       count: 44,
@@ -407,11 +410,15 @@ engine.update = (dt) => {
 
   for (const dummy of dummies) dummy.update(dt);
   grace.update(dt);
+  graceAura.setNear(flow.prompt !== null);
+  graceAura.update(dt);
   sparks.update(dt);
   flashes.update(dt, camera);
   waves.update(dt);
   bossVfx.update(dt);
   hitVfx.update(dt);
+  healVfx.update(dt);
+  bossTrail?.update(dt);
   trailStyler.update(dt);
   hitbox.update();
   flaskProp.update(combat);
@@ -446,6 +453,10 @@ import.meta.hot?.dispose(() => {
   offBossEvents();
   feedback.dispose();
   hitVfx.dispose();
+  healVfx.dispose();
+  bossTrail?.dispose();
+  graceAura.dispose();
+  audioControls.destroy();
   bossVfx.dispose();
   waves.dispose();
   trailStyler.dispose();

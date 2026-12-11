@@ -185,7 +185,9 @@ export const BOSS_MODEL: ModelSpec = {
     },
   ],
   anchors: {
-    [ANCHORS.weaponGrip]: { bones: RIGHT_HAND, fallback: [0.7, 1.4, 0.4] },
+    // BossTrail rides this anchor and needs its +Z along the blade, rotated onto the hand bone's +Y exactly like the
+    // player's grip above. Tune the rotation if the trail points the wrong way (BossTrail's distances are in metres).
+    [ANCHORS.weaponGrip]: { bones: RIGHT_HAND, rotation: [-Math.PI / 2, 0, 0], fallback: [0.7, 1.4, 0.4] },
     [ANCHORS.head]: { bones: HEAD, fallback: [0, 2.5, 0.2] },
   },
 };
