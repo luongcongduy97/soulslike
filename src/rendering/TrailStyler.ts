@@ -1,6 +1,6 @@
 // src/rendering/TrailStyler.ts
 import type { CombatController } from '@/combat/CombatController';
-import type { AttackKind, CombatEvent, ComboStepConfig } from '@/combat/CombatTypes';
+import type { AttackKind, CombatEvent } from '@/combat/CombatTypes';
 import type { WeaponTrail } from '@/rendering/WeaponTrail';
 
 interface TrailStyle {
@@ -21,6 +21,10 @@ const BY_KIND: Readonly<Record<AttackKind, TrailStyle>> = {
   light: { color: 0xffa94d, core: 0xfff1cf, intensity: 2.6, opacity: 1 },
   heavy: { color: 0xff6a2a, core: 0xffe0a0, intensity: 4.4, opacity: 1 },
 };
+
+/** The riposte cuts hot white-gold; a parry's swing is a cold steel-blue flash. */
+const RIPOSTE_STYLE: TrailStyle = { color: 0xffd27a, core: 0xffffff, intensity: 5.4, opacity: 1 };
+const PARRY_STYLE: TrailStyle = { color: 0x9ad0ff, core: 0xffffff, intensity: 3.8, opacity: 1 };
 
 /** Fraction of the pulse lost per second (exponential). */
 const PULSE_DECAY = 9;
@@ -55,14 +59,19 @@ export class TrailStyler {
 
   private onEvent(event: CombatEvent): void {
     if (event.type === 'attackStarted') {
-      this.apply(event.step);
+      this.apply(BY_STEP[event.step.id] ?? BY_KIND[event.step.kind]);
+    } else if (event.type === 'riposteStarted') {
+      this.apply(RIPOSTE_STYLE);
+    } else if (event.type === 'parryStarted') {
+      this.apply(PARRY_STYLE);
+    } else if (event.type === 'parried' || event.type === 'riposteHit') {
+      this.pulse = 1.5;
     } else if (event.type === 'hit' && !event.result.dodged) {
       this.pulse = Math.min(1.5, this.pulse + (event.step.kind === 'heavy' || event.result.staggered ? 1.5 : 1));
     }
   }
 
-  private apply(step: ComboStepConfig): void {
-    const style = BY_STEP[step.id] ?? BY_KIND[step.kind];
+  private apply(style: TrailStyle): void {
     const u = this.trail.uniforms;
     u.uColor.value.set(style.color);
     u.uCoreColor.value.set(style.core);

@@ -26,6 +26,11 @@ const POSE_DAMPING = 14;
 const REST: Pose = { rx: -0.7, ry: 0.35, rz: 0 };
 const TUCK: Pose = { rx: -1.15, ry: 0.85, rz: 0.2 };
 const RECOIL: Pose = { rx: -1.3, ry: 0.6, rz: -0.25 };
+/** Blade raised across the body for a parry. */
+const GUARD: Pose = { rx: -0.95, ry: -0.7, rz: 0.35 };
+/** The riposte reuses the heavy swing, a little earlier and shorter than the combo step. */
+const RIPOSTE_LEAD = 0.18;
+const RIPOSTE_TAIL = 0.06;
 
 const SWINGS: Readonly<Record<string, SwingPoses>> = {
   'light-1': { windup: { rx: -0.15, ry: -1.35, rz: 0.15 }, strike: { rx: -0.15, ry: 1.2, rz: -0.1 } },
@@ -103,7 +108,9 @@ export class SwordRig {
     this.trail = new WeaponTrail(scene, anchors.base, anchors.tip, options.trail);
 
     this.offEvents = combat.onEvent((e) => {
-      if (e.type === 'attackStarted') Object.assign(this.startPose, this.pose);
+      if (e.type === 'attackStarted' || e.type === 'riposteStarted' || e.type === 'parryStarted') {
+        Object.assign(this.startPose, this.pose);
+      }
     });
   }
 
@@ -143,6 +150,11 @@ export class SwordRig {
       return;
     }
 
+    if (this.combat.state === 'riposte') {
+      this.updateRiposte(dt, alpha);
+      return;
+    }
+
     const step = this.combat.currentStep;
 
     if (step) {
@@ -154,9 +166,15 @@ export class SwordRig {
       const [hit0, hit1] = step.hitWindow;
       this.trail.setRecording(t >= hit0 - TRAIL_LEAD && t <= hit1 + TRAIL_TAIL);
     } else {
-      this.trail.setRecording(false);
       const state = this.combat.state;
-      const goal = state === 'dodge' || state === 'drink' ? TUCK : state === 'hitstun' || state === 'stagger' ? RECOIL : REST;
+      this.trail.setRecording(state === 'parry' && this.combat.isParryActive);
+      const goal = state === 'parry'
+        ? GUARD
+        : state === 'dodge' || state === 'drink'
+          ? TUCK
+          : state === 'hitstun' || state === 'stagger'
+            ? RECOIL
+            : REST;
       const k = 1 - Math.exp(-POSE_DAMPING * dt);
       lerpPose(this.pose, this.pose, goal, k);
     }
@@ -175,6 +193,25 @@ export class SwordRig {
       if (Array.isArray(material)) for (const m of material) m.dispose();
       else material.dispose();
     }
+  }
+
+  /** Procedural riposte: the heavy swing timed around `riposteHitTime`, with the trail on while it cuts. */
+  private updateRiposte(dt: number, alpha: number): void {
+    const c = this.combat.config;
+    const t = Math.min(c.riposteDuration, this.combat.riposteTime + (this.combat.isInHitstop ? 0 : alpha * FIXED_DT));
+    const hit0 = Math.max(0.05, c.riposteHitTime - RIPOSTE_LEAD);
+    const hit1 = c.riposteHitTime + RIPOSTE_TAIL;
+    const swing = SWINGS['heavy-1'] ?? FALLBACK.heavy;
+    if (t < hit0) {
+      lerpPose(this.pose, this.startPose, swing.windup, easeInOut(t / hit0));
+    } else if (t <= hit1) {
+      lerpPose(this.pose, swing.windup, swing.strike, easeOut((t - hit0) / Math.max(hit1 - hit0, 1e-3)));
+    } else {
+      lerpPose(this.pose, swing.strike, REST, easeInOut((t - hit1) / Math.max(c.riposteDuration - hit1, 1e-3)));
+    }
+    this.trail.setRecording(t >= hit0 - TRAIL_LEAD && t <= hit1 + TRAIL_TAIL);
+    this.applyPose();
+    this.trail.update(this.combat.isInHitstop ? 0 : dt);
   }
 
   private sampleSwing(step: ComboStepConfig, t: number): void {

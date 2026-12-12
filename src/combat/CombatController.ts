@@ -64,6 +64,9 @@ export class CombatController implements Damageable {
   private riposteCandidate: Riposteable | null = null;
   private riposteTarget: Riposteable | null = null;
   private riposteResolved = false;
+  /** The current parry has deflected a hit; `parryDeflectTime` is when (seconds into the parry). */
+  private parryDeflected = false;
+  private parryDeflectTime = 0;
 
   private readonly dodgeDir = new THREE.Vector3();
   private readonly knockDir = new THREE.Vector3();
@@ -111,10 +114,20 @@ export class CombatController implements Damageable {
   get staminaRecoverRatio(): number { return this.config.exhaustRecoverAt / this.config.maxStamina; }
   /** True while a posture-broken target is in reach and an attack input would start a critical riposte. */
   get canRiposte(): boolean { return this.riposteCandidate !== null; }
+  /** Seconds into the current riposte (0 outside it); frozen during hitstop. */
+  get riposteTime(): number { return this._state === 'riposte' ? this.stateTime : 0; }
+  /** True while a parry would deflect an incoming hit (the tight window, before it has deflected one). */
+  get isParryActive(): boolean {
+    return this._state === 'parry'
+      && !this.parryDeflected
+      && this.stateTime >= this.config.parryActiveStart
+      && this.stateTime <= this.config.parryActiveEnd;
+  }
 
   /** Dodge i-frames, plus the whole critical riposte (the target is down; the strike cannot be interrupted). */
   get isInvulnerable(): boolean {
     if (this._state === 'riposte') return true;
+    if (this._state === 'parry' && this.parryDeflected) return true;
     return this._state === 'dodge'
       && this.stateTime >= this.config.iFrameStart
       && this.stateTime <= this.config.iFrameEnd;
@@ -161,6 +174,8 @@ export class CombatController implements Damageable {
     this.riposteCandidate = null;
     this.riposteTarget = null;
     this.riposteResolved = false;
+    this.parryDeflected = false;
+    this.parryDeflectTime = 0;
     this.setState('idle');
     this.stateTime = 0;
     this.writeMotion();
@@ -190,6 +205,7 @@ export class CombatController implements Damageable {
   applyDamage(amount: number, poiseDamage: number, hitDirection: THREE.Vector3, source: DamageSource): DamageResult {
     const result: DamageResult = { applied: 0, dodged: false, staggered: false, killed: false };
     if (this._state === 'dead') return result;
+    if (this.isParryActive && this.facesSource(source)) return this.deflect(result, source);
     if (this.isInvulnerable) {
       result.dodged = true;
       this.emit({ type: 'dodgedAttack', source });
@@ -282,6 +298,13 @@ export class CombatController implements Damageable {
       case 'stagger':
         if (this.stateTime >= c.staggerDuration) this.enterLocomotion();
         break;
+      case 'parry': {
+        const end = this.parryDeflected
+          ? Math.min(c.parryDuration, this.parryDeflectTime + c.parryDeflectedRecovery)
+          : c.parryDuration;
+        if (this.stateTime >= end) this.enterLocomotion();
+        break;
+      }
       case 'riposte':
         if (this.riposteTarget) this.aimYaw = this.yawTo(this.riposteTarget.position);
         if (!this.riposteResolved && this.stateTime >= c.riposteHitTime) this.resolveRiposte();
@@ -319,11 +342,18 @@ export class CombatController implements Damageable {
     }
   }
 
+  /** A successful parry can be cancelled into dodge / attack / flask shortly after the deflect. */
+  private parryActionable(): boolean {
+    return this.parryDeflected && this.stateTime >= this.parryDeflectTime + this.config.parryCancelDelay;
+  }
+
   private canDodge(): boolean {
     switch (this._state) {
       case 'idle':
       case 'move':
         return true;
+      case 'parry':
+        return this.parryActionable();
       case 'dodge':
         return this.stateTime >= this.config.dodgeActionableAt;
       case 'attack': {
@@ -342,6 +372,8 @@ export class CombatController implements Damageable {
         return this.config.entry[kind];
       case 'dodge':
         return this.stateTime >= this.config.dodgeActionableAt ? this.config.entry[kind] : null;
+      case 'parry':
+        return this.parryActionable() ? this.config.entry[kind] : null;
       case 'attack': {
         const step = this.currentStep;
         const next = step?.next[kind];
@@ -357,8 +389,20 @@ export class CombatController implements Damageable {
   private processQueue(): void {
     const queued = this.queued;
     if (!queued) return;
-    if (this.clock - queued.time > this.config.inputBufferTime) {
+    const buffer = queued.action === 'parry' ? this.config.parryBufferTime : this.config.inputBufferTime;
+    if (this.clock - queued.time > buffer) {
       this.queued = null;
+      return;
+    }
+
+    if (queued.action === 'parry') {
+      if (!this.canDodge()) return; // a parry can start wherever a dodge can
+      this.queued = null;
+      if (!this.canAfford(this.config.parryCost)) {
+        this.emit({ type: 'staminaDenied', action: 'parry' });
+        return;
+      }
+      this.startParry();
       return;
     }
 
@@ -431,6 +475,8 @@ export class CombatController implements Damageable {
       case 'idle':
       case 'move':
         return true;
+      case 'parry':
+        return this.parryActionable();
       case 'dodge':
         return this.stateTime >= this.config.dodgeActionableAt;
       case 'attack': {
@@ -471,6 +517,46 @@ export class CombatController implements Damageable {
     const input = this.actor.inputDirection;
     if (input.lengthSq() > MOVE_EPSILON_SQ) return Math.atan2(input.x, input.z);
     return this.actor.facingYaw;
+  }
+
+  private startParry(): void {
+    const c = this.config;
+    this.spendStamina(c.parryCost);
+    this.stepIndex = -1;
+    this.parryDeflected = false;
+    this.parryDeflectTime = 0;
+    this.setState('parry');
+    this.stateTime = 0;
+    this.emit({ type: 'parryStarted', duration: c.parryDuration, activeStart: c.parryActiveStart, activeEnd: c.parryActiveEnd });
+  }
+
+  /** The attacker must be in front of the player (within `parryArcDegrees`) for a parry to work. */
+  private facesSource(source: DamageSource): boolean {
+    const dx = source.position.x - this.actor.physicsPosition.x;
+    const dz = source.position.z - this.actor.physicsPosition.z;
+    if (dx * dx + dz * dz < 1e-6) return true;
+    const halfArc = this.config.parryArcDegrees * DEG * 0.5;
+    return Math.abs(wrapAngle(Math.atan2(dx, dz) - this.actor.facingYaw)) <= halfArc;
+  }
+
+  /** Negates the hit: no damage, brief hit-stop, a stamina refund, and the result tells the attacker it was parried. */
+  private deflect(result: DamageResult, source: DamageSource): DamageResult {
+    this.parryDeflected = true;
+    this.parryDeflectTime = this.stateTime;
+    result.dodged = true;
+    result.parried = true;
+    this.hitstop = Math.max(this.hitstop, this.config.parryHitstop);
+    this.restoreStamina(this.config.parryRefund);
+    this.emit({ type: 'parried', source });
+    return result;
+  }
+
+  private restoreStamina(amount: number): void {
+    this._stamina = Math.min(this.config.maxStamina, this._stamina + amount);
+    if (this.exhausted && this._stamina >= this.config.exhaustRecoverAt) {
+      this.exhausted = false;
+      this.emit({ type: 'staminaRecovered' });
+    }
   }
 
   private yawTo(point: THREE.Vector3Like): number {
@@ -597,7 +683,7 @@ export class CombatController implements Damageable {
   private regenerate(dt: number): void {
     if (this._state === 'dead') return;
     const c = this.config;
-    if (this._state !== 'attack' && this._state !== 'dodge' && this._state !== 'riposte') {
+    if (this._state !== 'attack' && this._state !== 'dodge' && this._state !== 'riposte' && this._state !== 'parry') {
       if (this.staminaDelay > 0) {
         this.staminaDelay -= dt;
       } else {
@@ -619,7 +705,13 @@ export class CombatController implements Damageable {
     m.velocity.set(0, 0, 0);
     m.facingYaw = null;
     m.active = true;
-    m.moveScale = this._state === 'drink' ? this.config.flaskMoveScale : this.exhausted ? this.config.exhaustedMoveScale : 1;
+    m.moveScale = this._state === 'drink'
+      ? this.config.flaskMoveScale
+      : this._state === 'parry'
+        ? this.config.parryMoveScale
+        : this.exhausted
+          ? this.config.exhaustedMoveScale
+          : 1;
 
     switch (this._state) {
       case 'dodge': {

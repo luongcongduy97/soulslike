@@ -2,7 +2,7 @@
 import * as THREE from 'three/webgpu';
 import type { BossEvent } from '@/ai/BossTypes';
 import type { CombatController } from '@/combat/CombatController';
-import type { CombatEvent } from '@/combat/CombatTypes';
+import type { CombatEvent, DamageSource } from '@/combat/CombatTypes';
 import type { ArenaBoss } from '@/entities/bosses/ArenaBoss';
 import type { ImpactFlash } from '@/rendering/ImpactFlash';
 import type { ShockwaveRing } from '@/rendering/ShockwaveRing';
@@ -28,7 +28,9 @@ const UP = new THREE.Vector3(0, 1, 0);
 const COOL = new THREE.Color(0x9ad0ff);
 
 /**
- * Visual cues for the posture / riposte loop. A posture break throws a cold flash, ring and sparks off the boss and
+ * Visual cues for the parry / posture / riposte loop. A parry throws a bright white-blue spark fan, a flash and a small
+ * ring at the point of contact (hit-stop is the combat controller's job; flashes and sparks play out in real time).
+ * The posture / riposte side: A posture break throws a cold flash, ring and sparks off the boss and
  * starts a pulsing blue beacon (flash + light) for as long as a riposte is available; the riposte itself is a big
  * gold-white impact: flash stars, two rings, a heavy spark spray and a strong light pulse. Pure listener: no gameplay effect.
  * Call `update(dt)` with real (not hit-stopped) time, and `clear()` on rest / respawn.
@@ -104,6 +106,7 @@ export class PostureVfx {
 
   private onCombatEvent(event: CombatEvent): void {
     if (event.type === 'riposteHit') this.onRiposte();
+    else if (event.type === 'parried') this.onParry(event.source);
   }
 
   private markChest(): void {
@@ -175,6 +178,45 @@ export class PostureVfx {
       gravity: 1.4,
     });
     this.pulse(0xffd27a, 110);
+  }
+
+  /** Contact point: in front of the player towards the attacker, at blade height. */
+  private onParry(source: DamageSource): void {
+    const { combat, sparks, flashes, waves } = this.o;
+    const away = this.dir.set(source.position.x - combat.position.x, 0, source.position.z - combat.position.z);
+    if (away.lengthSq() > 1e-6) away.normalize();
+    else away.set(0, 0, 1);
+
+    this.chest.set(combat.position.x + away.x * 0.9, combat.position.y + 0.25, combat.position.z + away.z * 0.9);
+    this.ground.set(this.chest.x, combat.position.y - 0.85, this.chest.z);
+
+    // Sparks fan sideways and up from the clash, perpendicular to the strike direction.
+    this.dir.set(away.z * 0.6, 0.5, -away.x * 0.6);
+    flashes.spawn(this.chest, { size: 1.7, life: 0.2, color: 0xe8f4ff, intensity: 6 });
+    waves.spawn(this.ground, { radius: 2.2, life: 0.35, color: 0xbfe0ff, intensity: 2.5 });
+    sparks.burst(this.chest, this.dir, {
+      count: 46,
+      speed: [5, 14],
+      spread: 1.1,
+      life: [0.15, 0.45],
+      thickness: 0.012,
+      color: 0xcfe6ff,
+      hotColor: 0xffffff,
+      intensity: 5,
+      gravity: 1,
+    });
+    sparks.burst(this.chest, this.dir, {
+      count: 12,
+      speed: [2, 6],
+      spread: 1.4,
+      life: [0.35, 0.8],
+      thickness: 0.025,
+      color: 0xffd27a,
+      hotColor: 0xfff0c8,
+      intensity: 2.6,
+      gravity: 1.4,
+    });
+    this.pulse(0xcfe6ff, 55);
   }
 
   private pulse(color: THREE.ColorRepresentation, peak: number): void {

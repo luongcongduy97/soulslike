@@ -60,6 +60,18 @@ export class PlayerAnimator {
           variant: event.backstep ? 1 : 0,
           windows: [{ name: 'iframes', start: config.iFrameStart / length, end: config.iFrameEnd / length }],
         });
+      } else if (event.type === 'parryStarted') {
+        // Parry: a quick deflecting slash (the second light clip unless the model has a dedicated parry clip).
+        const length = Math.max(event.duration, 1e-3);
+        rig.fadeTo('parry', {
+          restart: true,
+          duration: event.duration,
+          variant: 1,
+          windows: [
+            { name: 'active', start: event.activeStart / length, end: event.activeEnd / length },
+            { name: 'swing', start: Math.max(0, event.activeStart - 0.03) / length, end: Math.min(length, event.activeEnd + 0.05) / length },
+          ],
+        });
       } else if (event.type === 'riposteStarted') {
         // Critical riposte: the heavy clip fitted to the riposte, with its windows centred on the moment it lands.
         const length = Math.max(event.duration, 1e-3);
@@ -104,6 +116,7 @@ export class PlayerAnimator {
       case 'attack':
       case 'dodge':
       case 'riposte':
+      case 'parry':
         // Started by the combat events above.
         break;
     }

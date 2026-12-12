@@ -84,6 +84,13 @@ export interface BossPostureConfig {
   readonly riposteMinRemaining: number;
   /** Seconds the boss stays down after taking the riposte, before it recovers with posture reset. */
   readonly riposteRecovery: number;
+  /** Posture damage a parry deals: `parryPostureBase + attack.poiseDamage * parryPostureScale`. */
+  readonly parryPostureBase: number;
+  readonly parryPostureScale: number;
+  /** Seconds a parried (interrupted, not broken) boss is open before it recovers. */
+  readonly parryRecovery: number;
+  /** Peak speed (m/s) of the shove away from the player when parried; decays to 0 over a third of a second. */
+  readonly parryPushback: number;
 }
 
 export interface BossConfig {
@@ -154,6 +161,10 @@ export const DEFAULT_BOSS_CONFIG: BossConfig = {
     riposteReadyAfter: 0.15,
     riposteMinRemaining: 0.7,
     riposteRecovery: 0.75,
+    parryPostureBase: 25,
+    parryPostureScale: 0.8,
+    parryRecovery: 1.3,
+    parryPushback: 7,
   },
   attacks: [
     {
@@ -230,6 +241,8 @@ export type BossEvent =
   | { type: 'phaseBurst'; phase: BossPhase }
   /** Posture broke: the boss is down and open to a critical riposte (fires right after 'staggered'). */
   | { type: 'postureBroken' }
+  /** The player parried this attack: it is cancelled; `broke` is true when the parry also broke posture. */
+  | { type: 'parried'; attack: BossAttackConfig; broke: boolean }
   /** A critical riposte landed on the posture-broken boss. */
   | { type: 'riposted'; result: DamageResult }
   | { type: 'reset' };

@@ -60,6 +60,7 @@ const DEFAULT_CONTROLS: readonly ControlEntry[] = [
   ['WASD', 'Move'],
   ['Shift', 'Sprint'],
   ['Space', 'Dodge roll'],
+  ['C', 'Parry (just before a hit lands)'],
   ['F / Left click', 'Light attack'],
   ['G / Right click', 'Heavy attack'],
   ['F / G at a broken boss', 'Critical riposte'],

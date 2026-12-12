@@ -61,6 +61,7 @@ export type PlayerAnimState =
   | 'light'
   | 'heavy'
   | 'drink'
+  | 'parry'
   | 'hitstun'
   | 'stagger'
   | 'death';
@@ -133,6 +134,16 @@ export const PLAYER_ANIMATION: AnimationConfig<PlayerAnimState> = {
         { name: 'active', start: 0.45, end: 0.68 },
         { name: 'recovery', start: 0.68, end: 1 },
       ],
+    },
+    parry: {
+      // A dedicated clip if the model ships one; otherwise it borrows the light slash (variant 1) as the deflect swing.
+      clips: [['parry', 'deflect', 'block', 'guard', 'parry_1']],
+      loop: false,
+      fade: 0.05,
+      fallbackTo: 'light',
+      procedural: 'strike',
+      fallbackDuration: 0.5,
+      windows: [{ name: 'active', start: 0.1, end: 0.45 }],
     },
     drink: {
       clips: [['drink', 'flask', 'estus', 'heal', 'use_item']],

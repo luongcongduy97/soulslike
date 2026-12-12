@@ -134,6 +134,16 @@ export class CombatFeedback {
       case 'flaskDenied':
         audio.play('flaskEmpty', { pitch: e.reason === 'full' ? 1.2 : 1, volume: 0.8 });
         break;
+      case 'parryStarted':
+        // A light, quick swish: the parry should read as a deliberate motion, not a hit.
+        audio.play('swordSwingLight', { pitch: 1.5, volume: 0.45 });
+        break;
+      case 'parried':
+        // Crisp steel-on-steel: the parry ring over a bright armour clang, plus a sharp camera tick.
+        audio.play('parry');
+        audio.play('hitArmor', { volume: 0.55, pitch: 1.35 });
+        shake.add(0.3);
+        break;
       case 'exhausted':
         audio.play('exhausted');
         break;

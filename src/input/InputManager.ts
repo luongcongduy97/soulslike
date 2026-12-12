@@ -3,7 +3,7 @@ export type InputAction =
   | 'forward' | 'backward' | 'left' | 'right' | 'sprint' | 'jump'
   | 'lookUp' | 'lookDown' | 'lookLeft' | 'lookRight'
   | 'lockOn' | 'targetLeft' | 'targetRight'
-  | 'dodge' | 'lightAttack' | 'heavyAttack'
+  | 'dodge' | 'parry' | 'lightAttack' | 'heavyAttack'
   | 'flask' | 'interact' | 'toggleControls';
 
 export interface MoveAxis { x: number; y: number }
@@ -21,6 +21,7 @@ const BASE_BINDINGS: Record<InputAction, readonly string[]> = {
   sprint: ['ShiftLeft', 'ShiftRight'],
   jump: ['KeyV'],
   dodge: ['Space'],
+  parry: ['KeyC'],
   lookUp: ['KeyI'],
   lookDown: ['KeyK'],
   lookLeft: ['KeyJ'],

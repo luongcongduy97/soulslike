@@ -18,6 +18,8 @@ const RADIUS = 0.6;
 const CENTER_OFFSET = 1.4;
 const STOP_PADDING = 0.25;
 const FACING_TOLERANCE = 0.5;
+/** Seconds a parry shove lasts. */
+const PUSH_DURATION = 0.3;
 
 type BossListener = (event: BossEvent) => void;
 
@@ -100,6 +102,10 @@ export class ArenaBoss implements Riposteable {
   /** Consecutive player hits landed inside the pressure window, and the seconds left in that window. */
   private pressureStacks = 0;
   private pressureTimer = 0;
+  /** Shove away from the player after being parried: direction, peak speed and seconds left. */
+  private readonly pushDir = new THREE.Vector3();
+  private pushSpeed = 0;
+  private pushTimer = 0;
 
   constructor(physics: PhysicsWorld, scene: THREE.Object3D, target: Damageable, options: ArenaBossOptions) {
     this.physics = physics;
@@ -194,6 +200,7 @@ export class ArenaBoss implements Riposteable {
     this.riposted = false;
     this.pressureStacks = 0;
     this.pressureTimer = 0;
+    this.pushTimer = 0;
     this.staggerLimit = this.config.staggerDuration;
     this.verticalSpeed = 0;
     this.velocity.set(0, 0, 0);
@@ -287,6 +294,10 @@ export class ArenaBoss implements Riposteable {
     if (this._state !== 'dead') {
       this.updateAI(dt);
       this.regenerate(dt);
+    }
+    if (this.pushTimer > 0) {
+      this.pushTimer = Math.max(0, this.pushTimer - dt);
+      this.velocity.addScaledVector(this.pushDir, this.pushSpeed * (this.pushTimer / PUSH_DURATION));
     }
     this.integrate(dt);
   }
@@ -480,6 +491,10 @@ export class ArenaBoss implements Riposteable {
       else direction.set(Math.sin(this.aimYaw), 0, Math.cos(this.aimYaw));
       const result = this.target.applyDamage(a.damage, a.poiseDamage, direction, this);
       this.emit({ type: 'hitTarget', attack: a, result });
+      if (result.parried) {
+        this.beParried(a, direction);
+        return;
+      }
     }
 
     if (t >= a.duration) this.finishAttack(a);
@@ -527,6 +542,31 @@ export class ArenaBoss implements Riposteable {
     this.pressureStacks += 1;
     this.pressureTimer = p.pressureWindow;
     return Math.max(0, base) * scale;
+  }
+
+  /**
+   * The player deflected this attack: it is cancelled mid-swing, the boss is shoved back and takes posture damage
+   * (`parryPostureBase + poiseDamage * parryPostureScale`). Enough posture breaks it (riposte window); otherwise it
+   * is left open for `parryRecovery` seconds, where hits count the recovery posture bonus.
+   */
+  private beParried(a: BossAttackConfig, direction: THREE.Vector3): void {
+    const p = this.config.posture;
+    this.attackResolved = true;
+    this.poiseDelay = this.config.poiseRegenDelay;
+    this._poise -= p.parryPostureBase + a.poiseDamage * p.parryPostureScale;
+    this.rig.trigger(1);
+    this.pushDir.copy(direction).multiplyScalar(-1);
+    this.pushSpeed = p.parryPushback;
+    this.pushTimer = PUSH_DURATION;
+
+    const broke = this._poise <= 0;
+    this.emit({ type: 'parried', attack: a, broke });
+    if (broke) {
+      this.enterStagger();
+    } else {
+      this.attack = { ...a, recoveryTime: p.parryRecovery };
+      this.setState('recovery');
+    }
   }
 
   private die(): void {

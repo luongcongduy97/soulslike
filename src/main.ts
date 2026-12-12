@@ -232,6 +232,9 @@ const offCombatEvents = combat.onEvent((e) => {
     case 'dodgedAttack':
       hud.log(`I-FRAMES: dodged ${e.source.id}`);
       break;
+    case 'parried':
+      hud.log(`PARRY! deflected ${e.source.id}`);
+      break;
     case 'staminaDenied':
       hud.log(`no stamina for ${e.action}`);
       hud.pulseStamina();
@@ -422,12 +425,14 @@ engine.update = (dt) => {
   const light = input.consumePressed('lightAttack', 80);
   const heavy = input.consumePressed('heavyAttack', 80);
   const flask = input.consumePressed('flask', 80);
+  const parry = input.consumePressed('parry', 80);
   if (input.consumePressed('toggleControls')) hud.toggleControls();
   if (flow.acceptsInput) {
     if (dodge) combat.queueAction('dodge');
     if (light) combat.queueAction('light');
     if (heavy) combat.queueAction('heavy');
     if (flask) combat.queueAction('flask');
+    if (parry) combat.queueAction('parry');
   }
   combat.setAimTarget(lockOn.getTargetPoint(aimPoint));
 

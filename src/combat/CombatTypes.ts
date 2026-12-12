@@ -2,9 +2,9 @@
 import type * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 
-export type CombatState = 'idle' | 'move' | 'dodge' | 'attack' | 'drink' | 'hitstun' | 'stagger' | 'riposte' | 'dead';
+export type CombatState = 'idle' | 'move' | 'dodge' | 'attack' | 'drink' | 'hitstun' | 'stagger' | 'riposte' | 'parry' | 'dead';
 export type AttackKind = 'light' | 'heavy';
-export type CombatAction = 'dodge' | 'flask' | AttackKind;
+export type CombatAction = 'dodge' | 'parry' | 'flask' | AttackKind;
 
 export interface DamageSource {
   readonly id: string;
@@ -16,6 +16,8 @@ export interface DamageResult {
   dodged: boolean;
   staggered: boolean;
   killed: boolean;
+  /** The hit was deflected by a parry: no damage, and the attacker should be interrupted. */
+  parried?: boolean;
 }
 
 export interface Damageable extends DamageSource {
@@ -122,6 +124,27 @@ export interface CombatConfig {
   riposteDamage: number;
   riposteHitstop: number;
 
+  /** Stamina spent starting a parry (a whiffed parry is not refunded). */
+  parryCost: number;
+  /** Input buffer for parry presses (shorter than `inputBufferTime`, so mashing does not queue parries). */
+  parryBufferTime: number;
+  /** The deflect window, in seconds after the parry starts: a hit landing inside it is parried. */
+  parryActiveStart: number;
+  parryActiveEnd: number;
+  /** Total length of a parry that deflects nothing (the whiff recovery). */
+  parryDuration: number;
+  /** After a successful deflect the parry ends this long after the deflect... */
+  parryDeflectedRecovery: number;
+  /** ...and dodge, attack or flask may cancel it this long after the deflect. */
+  parryCancelDelay: number;
+  parryHitstop: number;
+  /** Stamina given back by a successful parry. */
+  parryRefund: number;
+  /** Movement multiplier while parrying. */
+  parryMoveScale: number;
+  /** Attackers must be within this arc in front of the player for the deflect to work. */
+  parryArcDegrees: number;
+
   steps: readonly ComboStepConfig[];
   entry: Readonly<Record<AttackKind, number>>;
 }
@@ -176,6 +199,18 @@ export const DEFAULT_COMBAT_CONFIG: CombatConfig = {
   riposteDamage: 85,
   riposteHitstop: 0.32,
 
+  parryCost: 12,
+  parryBufferTime: 0.15,
+  parryActiveStart: 0.05,
+  parryActiveEnd: 0.23,
+  parryDuration: 0.55,
+  parryDeflectedRecovery: 0.3,
+  parryCancelDelay: 0.12,
+  parryHitstop: 0.12,
+  parryRefund: 10,
+  parryMoveScale: 0.3,
+  parryArcDegrees: 200,
+
   steps: [
     {
       id: 'light-1', kind: 'light', duration: 0.6, hitWindow: [0.14, 0.26], chainWindow: [0.3, 0.55],
@@ -217,6 +252,13 @@ export const createCombatConfig = (overrides: Partial<CombatConfig> = {}): Comba
   if (config.exhaustRecoverAt <= 0 || config.exhaustRecoverAt > config.maxStamina) {
     throw new Error('CombatConfig.exhaustRecoverAt must be within (0, maxStamina]');
   }
+  if (
+    config.parryActiveStart >= config.parryActiveEnd
+    || config.parryActiveEnd > config.parryDuration
+    || config.parryCancelDelay > config.parryDeflectedRecovery
+  ) {
+    throw new Error('CombatConfig parry timings must satisfy activeStart < activeEnd <= duration and cancelDelay <= deflectedRecovery');
+  }
   return config;
 };
 
@@ -257,6 +299,9 @@ export type CombatEvent =
   /** Stamina hit 0: every stamina action is locked until it refills to `exhaustRecoverAt`. */
   | { type: 'exhausted' }
   | { type: 'staminaRecovered' }
+  | { type: 'parryStarted'; duration: number; activeStart: number; activeEnd: number }
+  /** An incoming hit was deflected inside the parry window. */
+  | { type: 'parried'; source: DamageSource }
   | { type: 'riposteStarted'; target: Riposteable; duration: number; hitTime: number }
   | { type: 'riposteHit'; target: Riposteable; result: DamageResult }
   | { type: 'died' };
