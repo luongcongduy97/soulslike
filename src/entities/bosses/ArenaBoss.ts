@@ -2,7 +2,7 @@
 import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
-import type { Damageable, DamageResult, DamageSource } from '@/combat/CombatTypes';
+import type { Damageable, DamageResult, DamageSource, Riposteable } from '@/combat/CombatTypes';
 import { createBossConfig } from '@/ai/BossTypes';
 import type { BossAttackConfig, BossConfig, BossEvent, BossPhase, BossState } from '@/ai/BossTypes';
 import { buildPhase2Attacks } from '@/ai/BossPhase';
@@ -42,7 +42,7 @@ const range = (r: readonly [number, number]): number => r[0] + Math.random() * (
  * Mini-boss: kinematic character body + procedural rig (or a `.glb` model), driven by a telegraph-based state machine.
  * Call `fixedUpdate` inside the physics step and `update` once per frame.
  */
-export class ArenaBoss implements Damageable {
+export class ArenaBoss implements Riposteable {
   readonly id: string;
   readonly config: BossConfig;
   /** Capsule centre after the latest fixed step; this is what `Damageable.position` exposes. */
@@ -93,6 +93,13 @@ export class ArenaBoss implements Damageable {
   /** Follow-ups chained off the current attack sequence (phase 2). */
   private chainDepth = 0;
   private readonly phase2Attacks: Phase2Attacks;
+  /** The riposte for the current posture break has landed (one per break). */
+  private riposted = false;
+  /** Seconds into the stagger at which it ends; cut short when a riposte lands. */
+  private staggerLimit: number;
+  /** Consecutive player hits landed inside the pressure window, and the seconds left in that window. */
+  private pressureStacks = 0;
+  private pressureTimer = 0;
 
   constructor(physics: PhysicsWorld, scene: THREE.Object3D, target: Damageable, options: ArenaBossOptions) {
     this.physics = physics;
@@ -101,6 +108,7 @@ export class ArenaBoss implements Damageable {
     this.id = options.id ?? 'boss-warden';
     this.config = createBossConfig(options.config);
     this.phase2Attacks = buildPhase2Attacks(this.config);
+    this.staggerLimit = this.config.staggerDuration;
     this._hp = this.config.maxHp;
     this._poise = this.config.maxPoise;
     this.spawn.copy(options.position);
@@ -153,6 +161,17 @@ export class ArenaBoss implements Damageable {
   /** HP at (or below) which phase 2 begins; handy for a boss-bar marker. */
   get phase2Threshold(): number { return this.config.maxHp * this.config.phase2.hpFraction; }
   get facingYaw(): number { return this.yaw; }
+  /** Posture is the poise meter seen from the other side: 0 = steady, `maxPosture` = about to break. */
+  get posture(): number { return this.config.maxPoise - this._poise; }
+  get maxPosture(): number { return this.config.maxPoise; }
+  /** True for the whole posture-broken stagger. */
+  get postureBroken(): boolean { return this._state === 'stagger'; }
+  /** Posture-broken and open to a critical riposte (not before `riposteReadyAfter`, not once too little stagger is left). */
+  get isRiposteReady(): boolean {
+    if (this._state !== 'stagger' || this.riposted) return false;
+    const p = this.config.posture;
+    return this.stateTime >= p.riposteReadyAfter && this.stateTime <= this.staggerLimit - p.riposteMinRemaining;
+  }
 
   onEvent(listener: BossListener): () => void {
     this.listeners.add(listener);
@@ -172,6 +191,10 @@ export class ArenaBoss implements Damageable {
     this.phase2Pending = false;
     this.burstEmitted = false;
     this.chainDepth = 0;
+    this.riposted = false;
+    this.pressureStacks = 0;
+    this.pressureTimer = 0;
+    this.staggerLimit = this.config.staggerDuration;
     this.verticalSpeed = 0;
     this.velocity.set(0, 0, 0);
     this.yaw = this.spawnYaw;
@@ -202,7 +225,7 @@ export class ArenaBoss implements Damageable {
     this.rig.trigger(staggered ? 1 : 0.7);
 
     if (!staggered && !roaring) {
-      this._poise -= poiseDamage;
+      this._poise -= this.scalePosture(poiseDamage);
       this.poiseDelay = this.config.poiseRegenDelay;
     }
 
@@ -220,6 +243,36 @@ export class ArenaBoss implements Damageable {
     return result;
   }
 
+  /**
+   * Critical riposte on the posture-broken boss (`Riposteable`): bypasses poise, takes the stagger damage multiplier,
+   * resets posture at once and shortens the stagger to `riposteRecovery`. One riposte per posture break.
+   */
+  applyRiposte(amount: number, _hitDirection: THREE.Vector3, _source: DamageSource): DamageResult {
+    const result: DamageResult = { applied: 0, dodged: false, staggered: false, killed: false };
+    if (this._state !== 'stagger' || this.riposted) return result;
+
+    this.riposted = true;
+    result.applied = Math.min(this._hp, Math.max(0, amount) * this.config.staggerDamageMultiplier);
+    this._hp -= result.applied;
+    this._poise = this.config.maxPoise;
+    this.poiseDelay = this.config.poiseRegenDelay;
+    this.pressureStacks = 0;
+    this.pressureTimer = 0;
+    this.staggerLimit = Math.min(this.staggerLimit, this.stateTime + this.config.posture.riposteRecovery);
+    this.rig.trigger(1);
+
+    if (this._hp <= 0) {
+      result.killed = true;
+      this.die();
+    } else if (this._phase === 1 && this._hp <= this.phase2Threshold) {
+      this.requestPhase2();
+    }
+
+    this.emit({ type: 'damaged', amount: result.applied, result });
+    this.emit({ type: 'riposted', result });
+    return result;
+  }
+
   /** Call inside the physics fixed-step callback. */
   fixedUpdate(dt: number): void {
     if (this.isFrozen?.()) {
@@ -228,6 +281,7 @@ export class ArenaBoss implements Damageable {
     }
     this.previous.copy(this.position);
     this.stateTime += dt;
+    if (this.pressureTimer > 0) this.pressureTimer -= dt;
     this.velocity.set(0, 0, 0);
 
     if (this._state !== 'dead') {
@@ -442,7 +496,7 @@ export class ArenaBoss implements Damageable {
   }
 
   private updateStagger(): void {
-    if (this.stateTime >= this.config.staggerDuration) {
+    if (this.stateTime >= this.staggerLimit) {
       this._poise = this.config.maxPoise;
       this.cooldown = 0.5;
       this.setState('strafe');
@@ -454,8 +508,25 @@ export class ArenaBoss implements Damageable {
   private enterStagger(): void {
     this.attack = null;
     this._poise = 0;
+    this.riposted = false;
+    this.staggerLimit = this.config.staggerDuration;
     this.setState('stagger');
     this.emit({ type: 'staggered' });
+    this.emit({ type: 'postureBroken' });
+  }
+
+  /**
+   * Turns a hit's poise damage into posture damage: sustained pressure (hits landing inside `pressureWindow` of each
+   * other) adds up to `maxPressureStacks * pressureBonus`, and hitting the boss while it recovers from an attack counts extra.
+   */
+  private scalePosture(base: number): number {
+    const p = this.config.posture;
+    if (this.pressureTimer <= 0) this.pressureStacks = 0;
+    let scale = 1 + Math.min(this.pressureStacks, p.maxPressureStacks) * p.pressureBonus;
+    if (this._state === 'recovery') scale *= p.recoveryMultiplier;
+    this.pressureStacks += 1;
+    this.pressureTimer = p.pressureWindow;
+    return Math.max(0, base) * scale;
   }
 
   private die(): void {

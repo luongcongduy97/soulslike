@@ -69,6 +69,23 @@ export interface BossPhase2Config {
   readonly attackScale: Readonly<Record<string, BossAttackScale>>;
 }
 
+/** How hits build the boss's posture meter (the existing poise meter, shown to the player as a rising bar). */
+export interface BossPostureConfig {
+  /** Seconds after a player hit during which the next hit still counts as sustained pressure. */
+  readonly pressureWindow: number;
+  /** Extra posture damage per consecutive pressured hit (0.12 = +12% each). */
+  readonly pressureBonus: number;
+  readonly maxPressureStacks: number;
+  /** Posture damage multiplier while the boss is recovering from an attack (the punish window). */
+  readonly recoveryMultiplier: number;
+  /** A posture-broken boss accepts a riposte only after this many seconds of stagger. */
+  readonly riposteReadyAfter: number;
+  /** ...and only while at least this much stagger remains. Must exceed the player's `riposteHitTime`. */
+  readonly riposteMinRemaining: number;
+  /** Seconds the boss stays down after taking the riposte, before it recovers with posture reset. */
+  readonly riposteRecovery: number;
+}
+
 export interface BossConfig {
   name: string;
   maxHp: number;
@@ -92,15 +109,16 @@ export interface BossConfig {
   verticalReach: number;
   dissolveDuration: number;
   phase2: BossPhase2Config;
+  posture: BossPostureConfig;
   attacks: readonly BossAttackConfig[];
 }
 
 export const DEFAULT_BOSS_CONFIG: BossConfig = {
   name: 'Ashen Warden',
   maxHp: 450,
-  maxPoise: 100,
+  maxPoise: 120,
   poiseRegenDelay: 4,
-  poiseRegenPerSec: 20,
+  poiseRegenPerSec: 12,
   staggerDuration: 2.6,
   staggerDamageMultiplier: 1.35,
   aggroRange: 11,
@@ -127,6 +145,15 @@ export const DEFAULT_BOSS_CONFIG: BossConfig = {
     chainTelegraphScale: 0.6,
     chains: { sweep: ['slam', 'sweep'], thrust: ['slam'] },
     attackScale: { slam: { damage: 1.15, poise: 1.2, size: 1.27 } },
+  },
+  posture: {
+    pressureWindow: 1.6,
+    pressureBonus: 0.12,
+    maxPressureStacks: 3,
+    recoveryMultiplier: 1.2,
+    riposteReadyAfter: 0.15,
+    riposteMinRemaining: 0.7,
+    riposteRecovery: 0.75,
   },
   attacks: [
     {
@@ -170,6 +197,10 @@ export const createBossConfig = (overrides: Partial<BossConfig> = {}): BossConfi
     throw new Error('BossConfig.phase2.burstTime must be inside the transition');
   }
   if (p.chainTelegraphScale <= 0 || p.recoveryScale <= 0) throw new Error('BossConfig.phase2 scales must be positive');
+  const post = config.posture;
+  if (post.riposteMinRemaining + post.riposteReadyAfter >= config.staggerDuration) {
+    throw new Error('BossConfig.posture riposte window does not fit inside staggerDuration');
+  }
   const ids = new Set(config.attacks.map((a) => a.id));
   for (const [from, follows] of Object.entries(p.chains)) {
     if (!ids.has(from)) throw new Error(`BossConfig.phase2.chains: unknown attack "${from}"`);
@@ -197,4 +228,8 @@ export type BossEvent =
   | { type: 'phaseTransition'; phase: BossPhase; duration: number; burstTime: number }
   /** The roar's burst moment (`burstTime` into the transition): ignition, shockwave, camera shake. */
   | { type: 'phaseBurst'; phase: BossPhase }
+  /** Posture broke: the boss is down and open to a critical riposte (fires right after 'staggered'). */
+  | { type: 'postureBroken' }
+  /** A critical riposte landed on the posture-broken boss. */
+  | { type: 'riposted'; result: DamageResult }
   | { type: 'reset' };

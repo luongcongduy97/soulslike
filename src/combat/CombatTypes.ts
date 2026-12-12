@@ -2,7 +2,7 @@
 import type * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 
-export type CombatState = 'idle' | 'move' | 'dodge' | 'attack' | 'drink' | 'hitstun' | 'stagger' | 'dead';
+export type CombatState = 'idle' | 'move' | 'dodge' | 'attack' | 'drink' | 'hitstun' | 'stagger' | 'riposte' | 'dead';
 export type AttackKind = 'light' | 'heavy';
 export type CombatAction = 'dodge' | 'flask' | AttackKind;
 
@@ -25,6 +25,17 @@ export interface Damageable extends DamageSource {
   /** `hitDirection` is horizontal, normalized, and points away from the attacker. */
   applyDamage(amount: number, poiseDamage: number, hitDirection: THREE.Vector3, source: DamageSource): DamageResult;
 }
+
+/** A target that can be posture-broken and finished with a critical riposte (the boss). */
+export interface Riposteable extends Damageable {
+  /** True while the target is posture-broken and a riposte may start. */
+  readonly isRiposteReady: boolean;
+  /** Critical strike on a posture-broken target: ignores poise and resets its posture. Zero `applied` means it could not land. */
+  applyRiposte(amount: number, hitDirection: THREE.Vector3, source: DamageSource): DamageResult;
+}
+
+export const isRiposteable = (target: Damageable): target is Riposteable =>
+  'isRiposteReady' in target && 'applyRiposte' in target;
 
 export interface ComboStepConfig {
   readonly id: string;
@@ -56,6 +67,16 @@ export interface CombatConfig {
   /** If true any action is allowed while stamina > 0 (Souls style); otherwise stamina must cover the cost. */
   allowOverspend: boolean;
   inputBufferTime: number;
+  /** Stamina cost of a backstep (a dodge with no movement input). */
+  backstepCost: number;
+  /** Stamina drained per point of poise damage taken from a hit. */
+  hitStaminaPerPoise: number;
+  /** Stamina reaching 0 exhausts the player: every stamina action stays locked until it refills to this value. */
+  exhaustRecoverAt: number;
+  /** Regen delay after exhaustion (longer than `staminaRegenDelay`). */
+  exhaustedRegenDelay: number;
+  /** Movement multiplier while exhausted (no sprint, no jump). */
+  exhaustedMoveScale: number;
 
   dodgeCost: number;
   dodgeDuration: number;
@@ -87,6 +108,20 @@ export interface CombatConfig {
   /** Movement speed multiplier while drinking. */
   flaskMoveScale: number;
 
+  /** Stamina spent starting a critical riposte (never blocked by exhaustion: it is the reward). */
+  riposteCost: number;
+  /** Flat distance (plus the target's hurt radius) within which a posture-broken target can be riposted. */
+  riposteRange: number;
+  riposteArcDegrees: number;
+  /** The player closes in to this flat distance from the target's centre. */
+  riposteStopDistance: number;
+  riposteLungeTime: number;
+  /** Seconds into the riposte when the critical lands. Must be below `riposteDuration`. */
+  riposteHitTime: number;
+  riposteDuration: number;
+  riposteDamage: number;
+  riposteHitstop: number;
+
   steps: readonly ComboStepConfig[];
   entry: Readonly<Record<AttackKind, number>>;
 }
@@ -98,6 +133,11 @@ export const DEFAULT_COMBAT_CONFIG: CombatConfig = {
   staminaRegenDelay: 0.8,
   allowOverspend: true,
   inputBufferTime: 0.4,
+  backstepCost: 14,
+  hitStaminaPerPoise: 0.5,
+  exhaustRecoverAt: 25,
+  exhaustedRegenDelay: 1.2,
+  exhaustedMoveScale: 0.8,
 
   dodgeCost: 20,
   dodgeDuration: 0.5,
@@ -126,6 +166,16 @@ export const DEFAULT_COMBAT_CONFIG: CombatConfig = {
   flaskHealTime: 0.6,
   flaskMoveScale: 0.35,
 
+  riposteCost: 16,
+  riposteRange: 2.8,
+  riposteArcDegrees: 150,
+  riposteStopDistance: 1.7,
+  riposteLungeTime: 0.22,
+  riposteHitTime: 0.6,
+  riposteDuration: 1.25,
+  riposteDamage: 85,
+  riposteHitstop: 0.32,
+
   steps: [
     {
       id: 'light-1', kind: 'light', duration: 0.6, hitWindow: [0.14, 0.26], chainWindow: [0.3, 0.55],
@@ -139,12 +189,12 @@ export const DEFAULT_COMBAT_CONFIG: CombatConfig = {
     },
     {
       id: 'light-3', kind: 'light', duration: 0.9, hitWindow: [0.24, 0.38], chainWindow: [0.55, 0.8],
-      next: {}, staminaCost: 20, damage: 32, poiseDamage: 30, range: 2.3, arcDegrees: 140,
+      next: {}, staminaCost: 20, damage: 32, poiseDamage: 36, range: 2.3, arcDegrees: 140,
       lungeImpulse: 10, lungeStart: 0.08, lungeDuration: 0.25, hitstopDuration: 0.1,
     },
     {
       id: 'heavy-1', kind: 'heavy', duration: 1.1, hitWindow: [0.46, 0.62], chainWindow: [0.85, 1.05],
-      next: {}, staminaCost: 28, damage: 45, poiseDamage: 50, range: 2.4, arcDegrees: 120,
+      next: {}, staminaCost: 28, damage: 45, poiseDamage: 58, range: 2.4, arcDegrees: 120,
       lungeImpulse: 12, lungeStart: 0.32, lungeDuration: 0.2, hitstopDuration: 0.14,
     },
   ],
@@ -160,6 +210,12 @@ export const createCombatConfig = (overrides: Partial<CombatConfig> = {}): Comba
     for (const index of Object.values(step.next)) {
       if (!valid(index)) throw new Error(`Combo step "${step.id}" has an invalid next index`);
     }
+  }
+  if (config.riposteLungeTime >= config.riposteHitTime || config.riposteHitTime >= config.riposteDuration) {
+    throw new Error('CombatConfig riposte timings must satisfy lungeTime < hitTime < duration');
+  }
+  if (config.exhaustRecoverAt <= 0 || config.exhaustRecoverAt > config.maxStamina) {
+    throw new Error('CombatConfig.exhaustRecoverAt must be within (0, maxStamina]');
   }
   return config;
 };
@@ -198,4 +254,9 @@ export type CombatEvent =
   | { type: 'healed'; amount: number }
   | { type: 'flaskDenied'; reason: 'empty' | 'full' }
   | { type: 'flaskInterrupted' }
+  /** Stamina hit 0: every stamina action is locked until it refills to `exhaustRecoverAt`. */
+  | { type: 'exhausted' }
+  | { type: 'staminaRecovered' }
+  | { type: 'riposteStarted'; target: Riposteable; duration: number; hitTime: number }
+  | { type: 'riposteHit'; target: Riposteable; result: DamageResult }
   | { type: 'died' };

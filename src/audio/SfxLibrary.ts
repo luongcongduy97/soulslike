@@ -60,6 +60,42 @@ export const SFX_LIBRARY: Record<SfxId, SfxRecipe> = {
     tone(rt, { type: 'sine', from: 100 * p, to: 38 * p, start: t, duration: 0.5, gain: 0.7, attack: 0.003 });
   }),
 
+  postureBreak: def(1.1, 250, 0.03, (rt, t, p) => {
+    noise(rt, { start: t, duration: 0.09, gain: 0.7, attack: 0.001, filter: { type: 'highpass', from: 2600 * p } });
+    const shards: ReadonlyArray<readonly [number, number]> = [
+      [1, 0.2],
+      [1.5, 0.15],
+      [2.41, 0.11],
+      [3.87, 0.06],
+    ];
+    shards.forEach(([ratio, gain], i) => {
+      tone(rt, { type: 'sine', from: 2100 * p * ratio, to: 1450 * p * ratio, start: t, duration: 0.75 - i * 0.12, gain, attack: 0.001 });
+    });
+    tone(rt, { type: 'sine', from: 120 * p, to: 40 * p, start: t, duration: 0.4, gain: 0.8, attack: 0.002 });
+    noise(rt, { color: 'brown', start: t, duration: 0.35, gain: 0.45, attack: 0.004, filter: { type: 'lowpass', from: 900, to: 120 } });
+  }),
+
+  riposte: def(1.5, 250, 0.02, (rt, t, p) => {
+    noise(rt, { start: t, duration: 0.1, gain: 0.9, attack: 0.001, filter: { type: 'highpass', from: 2000 * p } });
+    tone(rt, { type: 'sine', from: 96 * p, to: 26 * p, start: t, duration: 1.0, gain: 1.0, attack: 0.003 });
+    tone(rt, { type: 'triangle', from: 240 * p, to: 60 * p, start: t, duration: 0.3, gain: 0.5, attack: 0.002 });
+    noise(rt, { color: 'brown', start: t, duration: 0.8, gain: 0.7, attack: 0.004, filter: { type: 'lowpass', from: 1500 * p, to: 80, q: 0.8 } });
+    const ring: ReadonlyArray<readonly [number, number]> = [
+      [1, 0.18],
+      [1.504, 0.12],
+      [2.17, 0.08],
+    ];
+    ring.forEach(([ratio, gain], i) => {
+      tone(rt, { type: 'triangle', from: 640 * p * ratio, start: t, duration: 0.9 - i * 0.2, gain, attack: 0.001 });
+    });
+  }),
+
+  exhausted: def(0.6, 500, 0.05, (rt, t, p) => {
+    noise(rt, { start: t, duration: 0.45, gain: 0.5, attack: 0.12, filter: { type: 'bandpass', from: 700 * p, to: 350 * p, q: 0.9 } });
+    noise(rt, { color: 'brown', start: t, duration: 0.3, gain: 0.3, attack: 0.05, filter: { type: 'lowpass', from: 500 } });
+    tone(rt, { type: 'sine', from: 120 * p, to: 70 * p, start: t, duration: 0.3, gain: 0.3, attack: 0.01 });
+  }),
+
   dodgeRoll: def(0.5, 150, 0.05, (rt, t, p) => {
     noise(rt, { start: t, duration: 0.3, gain: 0.35, attack: 0.1, filter: { type: 'bandpass', from: 350 * p, to: 1100 * p, q: 0.8 } });
     noise(rt, { start: t, duration: 0.25, gain: 0.08, attack: 0.08, filter: { type: 'highpass', from: 4500 * p } });

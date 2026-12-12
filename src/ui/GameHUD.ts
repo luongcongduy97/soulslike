@@ -4,6 +4,10 @@ export interface PlayerHudState {
   readonly maxHp: number;
   readonly stamina: number;
   readonly maxStamina: number;
+  /** Stamina hit 0 and is still refilling: the bar dims and pulses, and a marker shows the refill threshold. */
+  readonly exhausted?: boolean;
+  /** Stamina fraction (0..1) at which an exhausted player can act again. */
+  readonly staminaRecover?: number;
   readonly flasks: number;
   readonly maxFlasks: number;
 }
@@ -14,6 +18,10 @@ export interface BossBarState {
   readonly maxHp: number;
   readonly poise: number;
   readonly maxPoise: number;
+  /** Posture is broken: the bar locks full and glows. */
+  readonly broken?: boolean;
+  /** ...and a critical riposte is currently available. */
+  readonly riposteReady?: boolean;
 }
 
 /** Normalised screen position, origin top-left (matches `LockOnSystem.indicator`). */
@@ -54,6 +62,7 @@ const DEFAULT_CONTROLS: readonly ControlEntry[] = [
   ['Space', 'Dodge roll'],
   ['F / Left click', 'Light attack'],
   ['G / Right click', 'Heavy attack'],
+  ['F / G at a broken boss', 'Critical riposte'],
   ['R', 'Crimson Flask'],
   ['E', 'Interact'],
   ['V', 'Jump'],
@@ -84,6 +93,13 @@ const STYLE = `
 .gh-ticks{background:repeating-linear-gradient(90deg,transparent 0 33px,rgba(0,0,0,.45) 33px 34px)}
 .gh-sta-fill{background:linear-gradient(90deg,#1f9d6b,#d8bd4a)}
 .gh-exhausted .gh-sta-fill{background:linear-gradient(90deg,#6c6c6c,#8a5a3a)}
+.gh-bar>.gh-sta-trail{background:rgba(255,236,170,.55)}
+.gh-bar>.gh-sta-mark{width:2px;background:#f3e3b0;opacity:0;transition:opacity .2s}
+.gh-exhausted>.gh-sta-mark{opacity:.95}
+.gh-stamina.gh-exhausted{animation:gh-exh .55s ease-in-out infinite alternate}
+.gh-stamina.gh-deny{animation:gh-deny .34s ease-out}
+@keyframes gh-exh{from{box-shadow:0 0 0 1px rgba(0,0,0,.85),0 0 3px rgba(190,60,40,.2)}to{box-shadow:0 0 0 1px rgba(0,0,0,.85),0 0 9px 2px rgba(210,70,40,.75)}}
+@keyframes gh-deny{0%{transform:translateX(0);box-shadow:0 0 0 1px rgba(0,0,0,.85),0 0 12px 4px rgba(230,50,35,.95)}20%{transform:translateX(-5px)}45%{transform:translateX(4px)}70%{transform:translateX(-2px)}100%{transform:translateX(0);box-shadow:0 0 0 1px rgba(0,0,0,.85)}}
 .gh-flask{display:flex;align-items:center;gap:8px;margin-top:2px;font-size:14px;letter-spacing:.05em;text-shadow:0 1px 3px #000}
 .gh-flask.gh-empty{opacity:.45}
 .gh-log{margin-top:8px;font:12px/1.45 monospace;color:#c9c2b2;text-shadow:0 1px 2px #000}
@@ -92,7 +108,13 @@ const STYLE = `
 .gh-boss-name{margin-bottom:5px;font-size:17px;letter-spacing:.18em;text-transform:uppercase;text-shadow:0 1px 4px #000}
 .gh-boss-hp{height:13px;width:100%}
 .gh-poise{height:4px;margin-top:3px;background:rgba(0,0,0,.55)}
-.gh-poise>div{height:100%;background:#7fb2e8}
+.gh-poise>div{width:0;height:100%;background:#7fb2e8;transition:width .15s linear}
+.gh-poise.gh-hot>div{background:#e8b66a}
+.gh-poise.gh-broken{height:8px;box-shadow:0 0 12px rgba(255,236,180,.85);animation:gh-broken .3s ease-in-out infinite alternate}
+.gh-poise.gh-broken>div{background:#fff2c4}
+@keyframes gh-broken{from{box-shadow:0 0 6px rgba(255,236,180,.5)}to{box-shadow:0 0 16px 3px rgba(255,246,210,.95)}}
+.gh-poise-label{margin-top:5px;text-align:center;font-size:13px;letter-spacing:.34em;text-transform:uppercase;color:#f3e3b0;text-shadow:0 0 8px rgba(255,236,180,.8),0 1px 3px #000;opacity:0;transition:opacity .15s}
+.gh-poise-label.gh-on{opacity:1}
 .gh-prompt{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);padding:7px 26px;font-size:18px;letter-spacing:.08em;white-space:nowrap;background:linear-gradient(90deg,transparent,rgba(0,0,0,.65) 20%,rgba(0,0,0,.65) 80%,transparent);opacity:0;transition:opacity .25s;text-shadow:0 1px 3px #000}
 .gh-prompt.gh-on{opacity:1}
 .gh-key{display:inline-block;min-width:26px;margin-right:10px;padding:1px 7px;text-align:center;font:600 15px monospace;color:#16110a;background:#e6c27a;border-radius:3px}
@@ -175,6 +197,8 @@ export class GameHUD {
   private readonly hpTrail: HTMLDivElement;
   private readonly staminaBar: HTMLDivElement;
   private readonly staminaFill: HTMLDivElement;
+  private readonly staminaTrail: HTMLDivElement;
+  private readonly staminaMark: HTMLDivElement;
   private readonly flaskBadge: HTMLDivElement;
   private readonly flaskLabel: HTMLSpanElement;
   private readonly logEl: HTMLDivElement;
@@ -183,6 +207,8 @@ export class GameHUD {
   private readonly bossFill: HTMLDivElement;
   private readonly bossTrail: HTMLDivElement;
   private readonly bossPoise: HTMLDivElement;
+  private readonly bossPoiseTrack: HTMLDivElement;
+  private readonly bossPoiseLabel: HTMLDivElement;
   private readonly promptEl: HTMLDivElement;
   private readonly reticleEl: HTMLDivElement;
   private readonly bannerEl: HTMLDivElement;
@@ -193,6 +219,7 @@ export class GameHUD {
   private readonly controlsEl: HTMLDivElement;
   private readonly hpTrailing = new TrailingValue();
   private readonly bossTrailing = new TrailingValue();
+  private readonly staminaTrailing = new TrailingValue();
   private readonly lines: LogLine[] = [];
   private bossVisible = false;
   private bossNameText = '';
@@ -219,7 +246,12 @@ export class GameHUD {
     this.hpFill = el('div', 'gh-hp-fill', hpBar);
     el('div', 'gh-ticks', hpBar);
     this.staminaBar = el('div', 'gh-bar gh-stamina', player);
+    this.staminaTrail = el('div', 'gh-trail gh-sta-trail', this.staminaBar);
     this.staminaFill = el('div', 'gh-sta-fill', this.staminaBar);
+    this.staminaMark = el('div', 'gh-sta-mark', this.staminaBar);
+    this.staminaBar.addEventListener('animationend', (event) => {
+      if (event.animationName === 'gh-deny') this.staminaBar.classList.remove('gh-deny');
+    });
     this.flaskBadge = el('div', 'gh-flask', player);
     const icon = el('span', 'gh-flask-icon', this.flaskBadge);
     icon.innerHTML = FLASK_SVG;
@@ -233,7 +265,9 @@ export class GameHUD {
     this.bossFill = el('div', 'gh-hp-fill', bossBar);
     el('div', 'gh-ticks', bossBar);
     const poiseTrack = el('div', 'gh-poise', this.bossEl);
+    this.bossPoiseTrack = poiseTrack;
     this.bossPoise = el('div', '', poiseTrack);
+    this.bossPoiseLabel = el('div', 'gh-poise-label', this.bossEl, 'Posture broken');
 
     this.promptEl = el('div', 'gh-prompt', this.root);
     this.reticleEl = el('div', 'gh-reticle', this.root);
@@ -296,6 +330,13 @@ export class GameHUD {
     this.healFlash = 1;
   }
 
+  /** Red shake on the stamina bar: an action was refused for lack of stamina (or the player just ran dry). */
+  pulseStamina(): void {
+    this.staminaBar.classList.remove('gh-deny');
+    void this.staminaBar.offsetWidth; // restart the animation if it is already running
+    this.staminaBar.classList.add('gh-deny');
+  }
+
   /** Black overlay used for the death-to-respawn transition (0 = clear, 1 = black). */
   setScreenFade(alpha: number): void {
     this.fadeEl.style.opacity = String(clamp01(alpha));
@@ -313,7 +354,9 @@ export class GameHUD {
 
     const stamina = p.maxStamina > 0 ? p.stamina / p.maxStamina : 0;
     this.staminaFill.style.width = pct(stamina);
-    this.staminaBar.classList.toggle('gh-exhausted', p.stamina <= 0.5);
+    this.staminaTrail.style.width = pct(this.staminaTrailing.step(clamp01(stamina), dt));
+    this.staminaMark.style.left = pct(p.staminaRecover ?? 0);
+    this.staminaBar.classList.toggle('gh-exhausted', p.exhausted ?? p.stamina <= 0.5);
 
     const text = `${this.flaskName}: ${p.flasks}/${p.maxFlasks} [R]`;
     if (text !== this.flaskText) {
@@ -334,7 +377,14 @@ export class GameHUD {
       }
       this.bossFill.style.width = pct(hp);
       this.bossTrail.style.width = pct(this.bossTrailing.step(hp, dt));
-      this.bossPoise.style.width = pct(boss.maxPoise > 0 ? boss.poise / boss.maxPoise : 0);
+      // Posture builds up: the bar fills as the poise meter drains, glows hot near the break and locks full while broken.
+      const broken = boss.broken === true;
+      const posture = broken ? 1 : boss.maxPoise > 0 ? 1 - boss.poise / boss.maxPoise : 0;
+      this.bossPoise.style.width = pct(posture);
+      this.bossPoiseTrack.classList.toggle('gh-broken', broken);
+      this.bossPoiseTrack.classList.toggle('gh-hot', !broken && posture >= 0.7);
+      this.bossPoiseLabel.classList.toggle('gh-on', broken);
+      this.bossPoiseLabel.textContent = boss.riposteReady === true ? 'Critical open' : 'Posture broken';
     }
     if (visible !== this.bossVisible) {
       this.bossVisible = visible;

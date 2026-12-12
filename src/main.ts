@@ -19,6 +19,7 @@ import { HitVfx } from '@/game/HitVfx';
 import { BossVfx } from '@/game/BossVfx';
 import { HealVfx } from '@/game/HealVfx';
 import { BossPhaseVfx } from '@/game/BossPhaseVfx';
+import { PostureVfx } from '@/game/PostureVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
@@ -233,6 +234,20 @@ const offCombatEvents = combat.onEvent((e) => {
       break;
     case 'staminaDenied':
       hud.log(`no stamina for ${e.action}`);
+      hud.pulseStamina();
+      break;
+    case 'exhausted':
+      hud.log('EXHAUSTED');
+      hud.pulseStamina();
+      break;
+    case 'staminaRecovered':
+      hud.log('stamina recovered');
+      break;
+    case 'riposteStarted':
+      hud.log('critical riposte');
+      break;
+    case 'riposteHit':
+      hud.log(`RIPOSTE -${e.result.applied.toFixed(0)}${e.result.killed ? ' KILLED' : ''}`);
       break;
     case 'flaskStarted':
       hud.log(`Crimson Flask (${e.remaining} left)`);
@@ -313,6 +328,8 @@ const bossPhaseVfx = new BossPhaseVfx({
   isFrozen: () => combat.isInHitstop,
 });
 const bossVfx = new BossVfx({ boss, sparks, flashes, waves, scene, isFrozen: () => combat.isInHitstop });
+// Posture break cue (burst, pulsing beacon while the boss is open) and the critical riposte impact.
+const postureVfx = new PostureVfx({ combat, boss, sparks, flashes, waves, scene });
 
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
@@ -322,8 +339,8 @@ const offBossEvents = boss.onEvent((e) => {
     case 'telegraph':
       hud.log(`!! ${e.attack.label}`);
       break;
-    case 'staggered':
-      hud.log('BOSS STAGGERED - punish!');
+    case 'postureBroken':
+      hud.log('POSTURE BROKEN - riposte!');
       break;
     case 'phaseTransition':
       hud.log('BOSS ENRAGED - PHASE 2');
@@ -355,6 +372,7 @@ const flow = new GameFlow({
     feedback.onWorldReset();
     hitVfx.clear();
     healVfx.clear();
+    postureVfx.clear();
     bossVfx.clear();
     bossPhaseVfx.clear();
     bossTrail?.clear();
@@ -439,6 +457,7 @@ engine.update = (dt) => {
   bossPhaseVfx.update(dt);
   hitVfx.update(dt);
   healVfx.update(dt);
+  postureVfx.update(dt);
   bossTrail?.update(dt);
   trailStyler.update(dt);
   hitbox.update();
@@ -452,14 +471,24 @@ engine.update = (dt) => {
         maxHp: combat.maxHp,
         stamina: combat.stamina,
         maxStamina: combat.maxStamina,
+        exhausted: combat.isExhausted,
+        staminaRecover: combat.staminaRecoverRatio,
         flasks: combat.flasks,
         maxFlasks: combat.maxFlasks,
       },
       boss: boss.isEngaged
-        ? { name: boss.name, hp: boss.hp, maxHp: boss.maxHp, poise: boss.poise, maxPoise: boss.maxPoise }
+        ? {
+            name: boss.name,
+            hp: boss.hp,
+            maxHp: boss.maxHp,
+            poise: boss.poise,
+            maxPoise: boss.maxPoise,
+            broken: boss.postureBroken,
+            riposteReady: boss.isRiposteReady,
+          }
         : null,
       reticle: lockOn.indicator,
-      prompt: flow.prompt,
+      prompt: flow.prompt ?? (flow.acceptsInput && combat.canRiposte ? '[F / G] Critical Riposte' : null),
     },
     dt,
   );
@@ -475,6 +504,7 @@ import.meta.hot?.dispose(() => {
   feedback.dispose();
   hitVfx.dispose();
   healVfx.dispose();
+  postureVfx.dispose();
   bossTrail?.dispose();
   graceAura.dispose();
   audioControls.destroy();

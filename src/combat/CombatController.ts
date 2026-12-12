@@ -5,6 +5,7 @@ import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import { turnToward, wrapAngle } from '@/utils/math';
 import {
   createCombatConfig,
+  isRiposteable,
   type CombatAction,
   type CombatActor,
   type CombatConfig,
@@ -15,6 +16,7 @@ import {
   type DamageResult,
   type DamageSource,
   type MotionOverride,
+  type Riposteable,
 } from './CombatTypes';
 
 type CombatListener = (event: CombatEvent) => void;
@@ -56,6 +58,12 @@ export class CombatController implements Damageable {
   private knockSpeed = 0;
   private knockDuration = 1;
   private queued: { action: CombatAction; time: number } | null = null;
+  /** Stamina hit 0 and has not yet refilled to `exhaustRecoverAt`: every stamina action is locked. */
+  private exhausted = false;
+  /** A posture-broken target the player could riposte right now (refreshed each fixed step). */
+  private riposteCandidate: Riposteable | null = null;
+  private riposteTarget: Riposteable | null = null;
+  private riposteResolved = false;
 
   private readonly dodgeDir = new THREE.Vector3();
   private readonly knockDir = new THREE.Vector3();
@@ -98,7 +106,15 @@ export class CombatController implements Damageable {
     return this._state === 'drink' ? Math.min(1, this.stateTime / this.config.flaskDuration) : 0;
   }
 
+  get isExhausted(): boolean { return this.exhausted; }
+  /** Stamina fraction (0..1) the player must refill to before acting again after exhaustion. */
+  get staminaRecoverRatio(): number { return this.config.exhaustRecoverAt / this.config.maxStamina; }
+  /** True while a posture-broken target is in reach and an attack input would start a critical riposte. */
+  get canRiposte(): boolean { return this.riposteCandidate !== null; }
+
+  /** Dodge i-frames, plus the whole critical riposte (the target is down; the strike cannot be interrupted). */
   get isInvulnerable(): boolean {
+    if (this._state === 'riposte') return true;
     return this._state === 'dodge'
       && this.stateTime >= this.config.iFrameStart
       && this.stateTime <= this.config.iFrameEnd;
@@ -140,6 +156,11 @@ export class CombatController implements Damageable {
     this.queued = null;
     this.hitstop = 0;
     this.stepIndex = -1;
+    this.exhausted = false;
+    this.staminaDelay = 0;
+    this.riposteCandidate = null;
+    this.riposteTarget = null;
+    this.riposteResolved = false;
     this.setState('idle');
     this.stateTime = 0;
     this.writeMotion();
@@ -159,6 +180,7 @@ export class CombatController implements Damageable {
     this.clock += dt;
     this.stateTime += dt;
     this.advanceState(dt);
+    this.refreshRiposte();
     this.processQueue();
     this.detectHitsIfActive();
     this.regenerate(dt);
@@ -180,6 +202,8 @@ export class CombatController implements Damageable {
     this._hp -= result.applied;
     this._poise -= poiseDamage;
     this.poiseDelay = this.config.poiseRegenDelay;
+    // Taking a hit also costs stamina in proportion to how hard it hit: a punished player can end up exhausted.
+    this.drainStamina(poiseDamage * this.config.hitStaminaPerPoise);
     this.queued = null;
     this.stepIndex = -1;
     this.hitstop = Math.max(this.hitstop, this.config.damagedHitstop);
@@ -258,6 +282,14 @@ export class CombatController implements Damageable {
       case 'stagger':
         if (this.stateTime >= c.staggerDuration) this.enterLocomotion();
         break;
+      case 'riposte':
+        if (this.riposteTarget) this.aimYaw = this.yawTo(this.riposteTarget.position);
+        if (!this.riposteResolved && this.stateTime >= c.riposteHitTime) this.resolveRiposte();
+        if (this.stateTime >= c.riposteDuration) {
+          this.riposteTarget = null;
+          this.enterLocomotion();
+        }
+        break;
       case 'idle':
       case 'move':
         this.syncLocomotion();
@@ -268,12 +300,23 @@ export class CombatController implements Damageable {
   }
 
   private canAfford(cost: number): boolean {
+    if (this.exhausted) return false;
     return this.config.allowOverspend ? this._stamina > 0 : this._stamina >= cost;
   }
 
   private spendStamina(cost: number): void {
-    this._stamina = Math.max(0, this._stamina - cost);
+    this.drainStamina(cost);
+  }
+
+  /** Removes stamina and restarts the regen delay; hitting 0 exhausts the player (longer delay, actions locked). */
+  private drainStamina(amount: number): void {
+    this._stamina = Math.max(0, this._stamina - Math.max(0, amount));
     this.staminaDelay = this.config.staminaRegenDelay;
+    if (this._stamina <= 0 && !this.exhausted) {
+      this.exhausted = true;
+      this.staminaDelay = this.config.exhaustedRegenDelay;
+      this.emit({ type: 'exhausted' });
+    }
   }
 
   private canDodge(): boolean {
@@ -348,6 +391,12 @@ export class CombatController implements Damageable {
     const index = this.resolveAttackIndex(queued.action);
     if (index === null) return;
     this.queued = null;
+    // A posture-broken target in reach turns any attack input into the critical riposte.
+    const riposte = this.riposteCandidate;
+    if (riposte !== null) {
+      this.startRiposte(riposte);
+      return;
+    }
     const step = this.config.steps[index];
     if (!step) return;
     if (!this.canAfford(step.staminaCost)) {
@@ -360,7 +409,7 @@ export class CombatController implements Damageable {
   private startDodge(): void {
     const c = this.config;
     const input = this.actor.inputDirection;
-    this.spendStamina(c.dodgeCost);
+    this.spendStamina(input.lengthSq() > MOVE_EPSILON_SQ ? c.dodgeCost : c.backstepCost);
     if (input.lengthSq() > MOVE_EPSILON_SQ) {
       this.dodgeDir.set(input.x, 0, input.z).normalize();
       this.dodgeSpeedScale = 1;
@@ -424,6 +473,71 @@ export class CombatController implements Damageable {
     return this.actor.facingYaw;
   }
 
+  private yawTo(point: THREE.Vector3Like): number {
+    return Math.atan2(point.x - this.actor.physicsPosition.x, point.z - this.actor.physicsPosition.z);
+  }
+
+  private refreshRiposte(): void {
+    this.riposteCandidate = this.findRiposteTarget();
+  }
+
+  /** Nearest posture-broken target within range, in front of the player and in line of sight. */
+  private findRiposteTarget(): Riposteable | null {
+    const s = this._state;
+    if (s === 'dead' || s === 'hitstun' || s === 'stagger' || s === 'riposte' || s === 'drink') return null;
+    const c = this.config;
+    const origin = this.actor.physicsPosition;
+    const aim = this.desiredAimYaw();
+    const halfArc = c.riposteArcDegrees * DEG * 0.5;
+
+    let best: Riposteable | null = null;
+    let bestDist = Infinity;
+    for (const target of this.targets.values()) {
+      if (!isRiposteable(target) || !target.isAlive || !target.isRiposteReady) continue;
+      const dx = target.position.x - origin.x;
+      const dz = target.position.z - origin.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > c.riposteRange + target.hurtRadius || dist >= bestDist) continue;
+      if (Math.abs(target.position.y - origin.y) > c.verticalReach) continue;
+      if (dist > 1e-3 && Math.abs(wrapAngle(Math.atan2(dx, dz) - aim)) > halfArc) continue;
+      if (!this.physics.hasLineOfSight(origin, target.position)) continue;
+      best = target;
+      bestDist = dist;
+    }
+    return best;
+  }
+
+  /** Critical riposte: costs stamina but is never blocked by exhaustion; the player is untouchable for its whole length. */
+  private startRiposte(target: Riposteable): void {
+    const c = this.config;
+    this.drainStamina(c.riposteCost);
+    this.riposteTarget = target;
+    this.riposteResolved = false;
+    this.riposteCandidate = null;
+    this.stepIndex = -1;
+    this.queued = null;
+    this.aimYaw = this.yawTo(target.position);
+    this.setState('riposte');
+    this.stateTime = 0;
+    this.emit({ type: 'riposteStarted', target, duration: c.riposteDuration, hitTime: c.riposteHitTime });
+  }
+
+  /** The critical lands (at `riposteHitTime`): big damage, its own hit-stop, and the target's posture resets. */
+  private resolveRiposte(): void {
+    this.riposteResolved = true;
+    const target = this.riposteTarget;
+    if (!target) return;
+    const origin = this.actor.physicsPosition;
+    const direction = new THREE.Vector3(target.position.x - origin.x, 0, target.position.z - origin.z);
+    if (direction.lengthSq() > 1e-6) direction.normalize();
+    else direction.set(Math.sin(this.aimYaw), 0, Math.cos(this.aimYaw));
+
+    const result = target.applyRiposte(this.config.riposteDamage, direction, this);
+    if (result.applied <= 0 && !result.killed) return; // the target recovered first: a whiff
+    this.hitstop = Math.max(this.hitstop, this.config.riposteHitstop);
+    this.emit({ type: 'riposteHit', target, result });
+  }
+
   private ballFor(radius: number): RAPIER.Ball {
     const key = Math.round(radius * 100);
     let ball = this.shapes.get(key);
@@ -483,9 +597,16 @@ export class CombatController implements Damageable {
   private regenerate(dt: number): void {
     if (this._state === 'dead') return;
     const c = this.config;
-    if (this._state !== 'attack' && this._state !== 'dodge') {
-      if (this.staminaDelay > 0) this.staminaDelay -= dt;
-      else this._stamina = Math.min(c.maxStamina, this._stamina + c.staminaRegenPerSec * dt);
+    if (this._state !== 'attack' && this._state !== 'dodge' && this._state !== 'riposte') {
+      if (this.staminaDelay > 0) {
+        this.staminaDelay -= dt;
+      } else {
+        this._stamina = Math.min(c.maxStamina, this._stamina + c.staminaRegenPerSec * dt);
+        if (this.exhausted && this._stamina >= c.exhaustRecoverAt) {
+          this.exhausted = false;
+          this.emit({ type: 'staminaRecovered' });
+        }
+      }
     }
     if (this._state !== 'hitstun' && this._state !== 'stagger' && this._poise < c.maxPoise) {
       if (this.poiseDelay > 0) this.poiseDelay -= dt;
@@ -498,7 +619,7 @@ export class CombatController implements Damageable {
     m.velocity.set(0, 0, 0);
     m.facingYaw = null;
     m.active = true;
-    m.moveScale = this._state === 'drink' ? this.config.flaskMoveScale : 1;
+    m.moveScale = this._state === 'drink' ? this.config.flaskMoveScale : this.exhausted ? this.config.exhaustedMoveScale : 1;
 
     switch (this._state) {
       case 'dodge': {
@@ -518,6 +639,25 @@ export class CombatController implements Damageable {
           if (t >= 0 && t < step.lungeDuration && !this.tooCloseToLunge()) {
             const speed = step.lungeImpulse * (1 - t / step.lungeDuration);
             m.velocity.set(Math.sin(this.aimYaw) * speed, 0, Math.cos(this.aimYaw) * speed);
+          }
+        }
+        break;
+      }
+      case 'riposte': {
+        // Close in on the downed target during the first moments, then plant and strike.
+        const c = this.config;
+        const target = this.riposteTarget;
+        m.facingYaw = this.aimYaw;
+        m.turnRate = 24;
+        if (target && this.stateTime < c.riposteLungeTime) {
+          const origin = this.actor.physicsPosition;
+          const dx = target.position.x - origin.x;
+          const dz = target.position.z - origin.z;
+          const dist = Math.hypot(dx, dz);
+          const gap = dist - c.riposteStopDistance;
+          if (gap > 0.02 && dist > 1e-3) {
+            const speed = Math.min(gap / Math.max(c.riposteLungeTime - this.stateTime, 0.04), 18);
+            m.velocity.set((dx / dist) * speed, 0, (dz / dist) * speed);
           }
         }
         break;

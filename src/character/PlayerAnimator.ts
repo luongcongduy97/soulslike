@@ -60,6 +60,20 @@ export class PlayerAnimator {
           variant: event.backstep ? 1 : 0,
           windows: [{ name: 'iframes', start: config.iFrameStart / length, end: config.iFrameEnd / length }],
         });
+      } else if (event.type === 'riposteStarted') {
+        // Critical riposte: the heavy clip fitted to the riposte, with its windows centred on the moment it lands.
+        const length = Math.max(event.duration, 1e-3);
+        const hit = event.hitTime;
+        rig.fadeTo('heavy', {
+          restart: true,
+          duration: event.duration,
+          variant: 0,
+          windows: [
+            { name: 'active', start: Math.max(0, hit - 0.04) / length, end: Math.min(length, hit + 0.06) / length },
+            { name: 'swing', start: Math.max(0, hit - 0.18) / length, end: Math.min(length, hit + 0.1) / length },
+            { name: 'recovery', start: Math.min(length, hit + 0.06) / length, end: 1 },
+          ],
+        });
       }
     });
   }
@@ -89,6 +103,7 @@ export class PlayerAnimator {
         break;
       case 'attack':
       case 'dodge':
+      case 'riposte':
         // Started by the combat events above.
         break;
     }

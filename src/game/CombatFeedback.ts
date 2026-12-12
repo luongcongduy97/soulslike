@@ -134,6 +134,18 @@ export class CombatFeedback {
       case 'flaskDenied':
         audio.play('flaskEmpty', { pitch: e.reason === 'full' ? 1.2 : 1, volume: 0.8 });
         break;
+      case 'exhausted':
+        audio.play('exhausted');
+        break;
+      case 'riposteStarted':
+        audio.play('swordSwingHeavy', { pitch: 0.8, volume: 1.2 });
+        break;
+      case 'riposteHit':
+        // The critical: a deep boom with a steel ring, layered on a heavy armour hit, and a hard camera kick.
+        audio.play('riposte');
+        audio.play('hitArmor', { volume: 1.2, pitch: 0.7 });
+        shake.add(0.85 + (e.result.killed ? 0.15 : 0));
+        break;
       case 'died':
         this.swingPending = false;
         audio.play('death');
@@ -238,6 +250,11 @@ export class CombatFeedback {
         this.clearTimers();
         this.playAt('stagger', boss.position, 1.1, 0.6);
         shake.add(0.15 * this.nearness(boss.position));
+        break;
+      case 'postureBroken':
+        // The cue that the boss is open: a glassy crack over the stagger thud.
+        this.playAt('postureBreak', boss.position, 1.3);
+        shake.add(0.2 * this.nearness(boss.position));
         break;
       case 'died':
         this.clearTimers();
