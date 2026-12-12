@@ -1,8 +1,11 @@
+// src/camera/ThirdPersonCamera.ts
 import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { InputManager, MoveAxis } from '@/input/InputManager';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import type { LockOnSystem } from '@/camera/LockOnSystem';
+import { smoothDamp, smoothDampAngle } from '@/utils/math';
+import type { DampState } from '@/utils/math';
 
 const DEFAULTS = {
   distance: 4.5,
@@ -14,7 +17,28 @@ const DEFAULTS = {
   lockOnPitch: THREE.MathUtils.degToRad(16),
   followDamping: 10,
   orbitDamping: 18,
-  lockOnDamping: 6,
+  /** Lock-on pitch is kept inside this range so a close or overhead boss can never flip the view. */
+  lockMinPitch: THREE.MathUtils.degToRad(-6),
+  lockMaxPitch: THREE.MathUtils.degToRad(38),
+  /** How quickly the smoothed focus point follows the boss (a dash or lunge is eased, not tracked 1:1). */
+  lockFocusDamping: 7,
+  /** Yaw spring: smooth time (s) and top speed (rad/s) with the boss far / close. */
+  lockYawSmoothTime: 0.16,
+  lockYawSmoothTimeClose: 0.42,
+  lockYawMaxSpeed: 6,
+  lockYawMaxSpeedClose: 2.4,
+  lockPitchSmoothTime: 0.25,
+  lockPitchMaxSpeed: 2.5,
+  /** Flat distance from the pivot to the boss: at or below `lockHoldDistance` the yaw holds still, fully tracked from `lockTrustDistance`. */
+  lockHoldDistance: 0.6,
+  lockTrustDistance: 1.8,
+  /** Below `lockCloseDistance` the camera is at its slowest and widest; from `lockFarDistance` it is at its fastest. */
+  lockCloseDistance: 1.2,
+  lockFarDistance: 4,
+  /** Pitch is computed as if the boss were at least this far away, so point-blank targets do not tilt the view. */
+  lockPitchRefDistance: 2.5,
+  /** Extra camera distance (m) at point-blank range so both fighters stay in frame. */
+  lockZoomOut: 0.9,
   collisionPullIn: 40,
   collisionRelease: 4,
   collisionRadius: 0.25,
@@ -38,6 +62,10 @@ function wrapAngle(angle: number): number {
   return angle - Math.PI * 2 * Math.floor((angle + Math.PI) / (Math.PI * 2));
 }
 
+const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
+const smoothstep = (t: number): number => t * t * (3 - 2 * t);
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+
 export class ThirdPersonCamera {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly target: THREE.Object3D;
@@ -60,6 +88,13 @@ export class ThirdPersonCamera {
   private targetYaw: number;
   private targetPitch: number;
   private currentDistance: number;
+
+  /** Low-passed copy of the lock point, and the springs that turn the camera toward it. */
+  private readonly focus = new THREE.Vector3();
+  private focusValid = false;
+  private readonly yawState: DampState = { velocity: 0 };
+  private readonly pitchState: DampState = { velocity: 0 };
+  private distanceBoost = 0;
 
   private readonly mouseDelta: MoveAxis = { x: 0, y: 0 };
 
@@ -89,6 +124,7 @@ export class ThirdPersonCamera {
   }
 
   snap(): void {
+    this.resetLockState();
     this.target.getWorldPosition(this.pivot).add(this.pivotOffset);
     this.yaw = this.targetYaw;
     this.pitch = this.targetPitch;
@@ -119,23 +155,12 @@ export class ThirdPersonCamera {
     const lockPoint = this.lockOn?.getTargetPoint(this.lockPoint) ?? null;
 
     if (lockPoint) {
-      this.toLock.subVectors(lockPoint, this.pivot);
-      const horizontal = Math.hypot(this.toLock.x, this.toLock.z);
-      if (horizontal > 0.05) {
-        const desiredYaw = Math.atan2(-this.toLock.x, -this.toLock.z);
-        const desiredPitch = THREE.MathUtils.clamp(
-          s.lockOnPitch - Math.atan2(this.toLock.y, horizontal) * 0.6,
-          s.minPitch,
-          s.maxPitch,
-        );
-        const blend = 1 - Math.exp(-s.lockOnDamping * dt);
-        this.yaw = wrapAngle(this.yaw + wrapAngle(desiredYaw - this.yaw) * blend);
-        this.pitch += (desiredPitch - this.pitch) * blend;
-      }
+      this.updateLockOn(lockPoint, dt);
       this.targetYaw = this.yaw;
       this.targetPitch = this.pitch;
       return;
     }
+    this.releaseLockOn(dt);
 
     const keyYaw = Number(this.input.isDown('lookLeft')) - Number(this.input.isDown('lookRight'));
     const keyPitch = Number(this.input.isDown('lookDown')) - Number(this.input.isDown('lookUp'));
@@ -151,6 +176,63 @@ export class ThirdPersonCamera {
     this.pitch += (this.targetPitch - this.pitch) * blend;
   }
 
+  /**
+   * Locked-on aiming. The camera never chases the raw boss position: it aims at a low-passed focus point, through
+   * speed-limited critically damped springs, so dashes and lunges are eased instead of tracked 1:1. Up close (the boss
+   * almost on top of the pivot, or passing overhead) the bearing is unreliable, so the yaw slows down and finally
+   * holds still, the pitch is clamped, and the camera backs off a little.
+   */
+  private updateLockOn(raw: THREE.Vector3, dt: number): void {
+    const s = this.settings;
+    if (this.focusValid) {
+      this.focus.lerp(raw, 1 - Math.exp(-s.lockFocusDamping * dt));
+    } else {
+      this.focus.copy(raw);
+      this.focusValid = true;
+    }
+
+    this.toLock.subVectors(this.focus, this.pivot);
+    const horizontal = Math.hypot(this.toLock.x, this.toLock.z);
+    const trust = smoothstep(clamp01((horizontal - s.lockHoldDistance) / Math.max(s.lockTrustDistance - s.lockHoldDistance, 1e-3)));
+    const far = smoothstep(clamp01((horizontal - s.lockCloseDistance) / Math.max(s.lockFarDistance - s.lockCloseDistance, 1e-3)));
+
+    const bearing = Math.atan2(-this.toLock.x, -this.toLock.z);
+    const desiredYaw = this.yaw + wrapAngle(bearing - this.yaw) * trust;
+    this.yaw = smoothDampAngle(
+      this.yaw,
+      desiredYaw,
+      this.yawState,
+      lerp(s.lockYawSmoothTimeClose, s.lockYawSmoothTime, far),
+      lerp(s.lockYawMaxSpeedClose, s.lockYawMaxSpeed, far),
+      dt,
+    );
+
+    const flat = Math.max(horizontal, s.lockPitchRefDistance);
+    const desiredPitch = THREE.MathUtils.clamp(
+      s.lockOnPitch - Math.atan2(this.toLock.y, flat) * 0.6,
+      s.lockMinPitch,
+      s.lockMaxPitch,
+    );
+    this.pitch = smoothDamp(this.pitch, desiredPitch, this.pitchState, s.lockPitchSmoothTime, s.lockPitchMaxSpeed, dt);
+
+    this.distanceBoost += ((1 - far) * s.lockZoomOut - this.distanceBoost) * (1 - Math.exp(-4 * dt));
+  }
+
+  /** Lock-on ended (toggle, boss death, rest): forget the spring state and ease the extra distance away. */
+  private releaseLockOn(dt: number): void {
+    this.focusValid = false;
+    this.yawState.velocity = 0;
+    this.pitchState.velocity = 0;
+    this.distanceBoost = this.distanceBoost > 1e-3 ? this.distanceBoost * Math.exp(-4 * dt) : 0;
+  }
+
+  private resetLockState(): void {
+    this.focusValid = false;
+    this.yawState.velocity = 0;
+    this.pitchState.velocity = 0;
+    this.distanceBoost = 0;
+  }
+
   private updateViewDirection(): void {
     const cosPitch = Math.cos(this.pitch);
     this.viewDirection.set(-Math.sin(this.yaw) * cosPitch, -Math.sin(this.pitch), -Math.cos(this.yaw) * cosPitch);
@@ -158,7 +240,8 @@ export class ThirdPersonCamera {
 
   private computeAllowedDistance(): number {
     this.updateViewDirection();
-    const { distance, minDistance } = this.settings;
+    const distance = this.settings.distance + this.distanceBoost;
+    const minDistance = this.settings.minDistance;
     this.castDirection.copy(this.viewDirection).negate();
     const hit = this.physics.world.castShape(
       this.pivot,

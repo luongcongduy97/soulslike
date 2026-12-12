@@ -8,6 +8,7 @@ import { PhysicsWorld } from '@/physics/PhysicsWorld';
 import { CharacterController } from '@/character/CharacterController';
 import { LockOnSystem } from '@/camera/LockOnSystem';
 import { ThirdPersonCamera } from '@/camera/ThirdPersonCamera';
+import { LockOnMarker } from '@/camera/LockOnMarker';
 import { CameraShake } from '@/camera/CameraShake';
 import { CombatController } from '@/combat/CombatController';
 import { HitboxVisualizer } from '@/combat/HitboxVisualizer';
@@ -178,6 +179,8 @@ lockOn.setOrigin(hero, new THREE.Vector3(0, 0.45, 0));
 const thirdPerson = new ThirdPersonCamera(camera, { target: hero, physics, input, lockOn });
 const character = new CharacterController(physics, input, thirdPerson, hero, { spawn, lockOn });
 thirdPerson.snap();
+// Ring on the floor around the locked target: spins, pulses, goes gold when its posture breaks, red while it winds up.
+const lockMarker = new LockOnMarker(scene);
 
 const combat = new CombatController(physics, character);
 character.motionOverride = combat.motion;
@@ -372,6 +375,7 @@ const flow = new GameFlow({
     boss.reset();
     for (const dummy of dummies) dummy.reset();
     lockOn.clear();
+    lockMarker.clear();
     feedback.onWorldReset();
     hitVfx.clear();
     healVfx.clear();
@@ -450,6 +454,8 @@ engine.update = (dt) => {
   feedback.update(dt);
   thirdPerson.update(dt);
   lockOn.update(camera, dt, hasLineOfSight);
+  const lockedBoss = lockOn.activeTarget?.id === boss.id;
+  lockMarker.update(dt, lockOn, lockedBoss ? (boss.postureBroken ? 'broken' : boss.state === 'telegraph' ? 'danger' : 'normal') : 'normal');
 
   for (const dummy of dummies) dummy.update(dt);
   grace.update(dt);
@@ -537,6 +543,7 @@ import.meta.hot?.dispose(() => {
   hud.dispose();
   for (const dummy of dummies) dummy.dispose();
   thirdPerson.dispose();
+  lockMarker.dispose();
   character.dispose();
   input.dispose();
   physics.dispose();

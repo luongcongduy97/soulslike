@@ -1,3 +1,4 @@
+// src/camera/LockOnSystem.ts
 import * as THREE from 'three/webgpu';
 
 export interface LockTarget {
@@ -5,6 +6,8 @@ export interface LockTarget {
   object: THREE.Object3D;
   lockOffset?: THREE.Vector3;
   isLockable?: boolean;
+  /** Body radius in metres; the 3D lock-on ring is sized from it. */
+  hurtRadius?: number;
 }
 
 export interface LockOnIndicator {

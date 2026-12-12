@@ -47,22 +47,34 @@ export class HitboxVisualizer {
 
   update(): void {
     const step = this.combat.currentStep;
-    if (!step) {
-      this.mesh.visible = false;
+    if (step) {
+      this.show(step.id, step.arcDegrees, step.range, this.combat.attackAimYaw, this.combat.hitboxActive, 0xff3b30);
       return;
     }
-    let geometry = this.geometries.get(step.id);
-    if (!geometry) {
-      geometry = buildFan(step.arcDegrees);
-      this.geometries.set(step.id, geometry);
+    const { config, state } = this.combat;
+    if (state === 'parry') {
+      // The arc in front of the hero in which a deflect works; it lights up during the active window.
+      this.show('parry', config.parryArcDegrees, 2.4, this.anchor.rotation.y, this.combat.isParryActive, 0x4fa8ff);
+    } else if (state === 'riposte' || this.combat.canRiposte) {
+      // Where a posture-broken target can be riposted; it lights up once the critical is under way.
+      this.show('riposte', config.riposteArcDegrees, config.riposteRange + 0.6, this.anchor.rotation.y, state === 'riposte', 0xffd27a);
+    } else {
+      this.mesh.visible = false;
     }
-    const active = this.combat.hitboxActive;
+  }
+
+  private show(key: string, arcDegrees: number, range: number, yaw: number, active: boolean, activeColor: number): void {
+    let geometry = this.geometries.get(key);
+    if (!geometry) {
+      geometry = buildFan(arcDegrees);
+      this.geometries.set(key, geometry);
+    }
     this.mesh.geometry = geometry;
-    this.mesh.scale.setScalar(step.range);
+    this.mesh.scale.setScalar(range);
     this.mesh.position.set(this.anchor.position.x, this.anchor.position.y - 0.8, this.anchor.position.z);
-    this.mesh.rotation.y = this.combat.attackAimYaw;
+    this.mesh.rotation.y = yaw;
     this.material.opacity = active ? 0.55 : 0.12;
-    this.material.color.setHex(active ? 0xff3b30 : 0xffffff);
+    this.material.color.setHex(active ? activeColor : 0xffffff);
     this.mesh.visible = true;
   }
 

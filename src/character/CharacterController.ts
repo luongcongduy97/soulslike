@@ -5,7 +5,7 @@ import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import type { InputManager, MoveAxis } from '@/input/InputManager';
 import type { LockOnSystem } from '@/camera/LockOnSystem';
 import type { CombatActor, MotionOverride } from '@/combat/CombatTypes';
-import { dampAngle } from '@/utils/math';
+import { dampAngle, wrapAngle } from '@/utils/math';
 
 export interface CameraBasis {
   getHorizontalForward(out: THREE.Vector3): THREE.Vector3;
@@ -29,6 +29,11 @@ const GROUND_ACCEL = 60;
 const AIR_ACCEL = 15;
 const MOVE_EPSILON_SQ = 0.01;
 const DEG = Math.PI / 180;
+/** Turn rate (rad/s, exponential) and hard speed cap (rad/s) while facing a lock-on target. */
+const LOCK_TURN_RATE = 10;
+const LOCK_MAX_TURN_SPEED = 11;
+/** Closer than this to the lock point the bearing is meaningless (it flips with every step), so facing is left alone. */
+const LOCK_MIN_FACE_DISTANCE_SQ = 0.8 * 0.8;
 
 export class CharacterController implements CombatActor {
   readonly id: string;
@@ -64,6 +69,7 @@ export class CharacterController implements CombatActor {
   private verticalSpeed = 0;
   private grounded = false;
   private sprinting = false;
+  private facingLocked = false;
   private yaw: number;
 
   constructor(
@@ -143,7 +149,9 @@ export class CharacterController implements CombatActor {
       if (mo.facingYaw !== null) this.yaw = dampAngle(this.yaw, mo.facingYaw, mo.turnRate, dt);
     } else {
       const target = this.desiredYaw();
-      if (target !== null) this.yaw = dampAngle(this.yaw, target, this.turnRate, dt);
+      if (target !== null) {
+        this.yaw = this.facingLocked ? this.turnTowardLock(target, dt) : dampAngle(this.yaw, target, this.turnRate, dt);
+      }
     }
     this.mesh.rotation.y = this.yaw;
   }
@@ -205,10 +213,24 @@ export class CharacterController implements CombatActor {
     }
   }
 
+  /** Eased turn toward the lock target with a hard angular speed cap, so a boss dash or pass-by never whips the hero round. */
+  private turnTowardLock(target: number, dt: number): number {
+    const delta = wrapAngle(target - this.yaw);
+    const eased = delta * (1 - Math.exp(-LOCK_TURN_RATE * dt));
+    const limit = LOCK_MAX_TURN_SPEED * dt;
+    return wrapAngle(this.yaw + Math.max(-limit, Math.min(limit, eased)));
+  }
+
   private desiredYaw(): number | null {
+    this.facingLocked = false;
     const moving = this.inputDirection.lengthSq() > MOVE_EPSILON_SQ;
     if (this.lockOn && !(this.sprinting && moving) && this.lockOn.getTargetPoint(this.tmp)) {
-      return Math.atan2(this.tmp.x - this.position.x, this.tmp.z - this.position.z);
+      const dx = this.tmp.x - this.position.x;
+      const dz = this.tmp.z - this.position.z;
+      if (dx * dx + dz * dz > LOCK_MIN_FACE_DISTANCE_SQ) {
+        this.facingLocked = true;
+        return Math.atan2(dx, dz);
+      }
     }
     return moving ? Math.atan2(this.inputDirection.x, this.inputDirection.z) : null;
   }
