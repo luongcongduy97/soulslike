@@ -70,6 +70,10 @@ export class HitVfx {
   }
 
   private onHit(e: Extract<CombatEvent, { type: 'hit' }>): void {
+    if (e.result.invulnerable) {
+      this.onDeflected(e);
+      return;
+    }
     if (e.result.dodged) return;
     const { combat, sparks, flashes } = this.o;
     const { target, step, result } = e;
@@ -143,6 +147,33 @@ export class HitVfx {
       flashes.spawn(this.contact, { size: 0.35 * power, life: 0.1, color: 0xffd9a0, intensity: 1.4 });
       this.pulseLight(this.contact, 0xffd9a0, 10 * power);
     }
+  }
+
+  /** The target is untouchable (the boss's phase-change roar): a few cold sparks and a tiny flash, no impact. */
+  private onDeflected(e: Extract<CombatEvent, { type: 'hit' }>): void {
+    const { combat, sparks, flashes } = this.o;
+    const away = this.away.set(e.target.position.x - combat.position.x, 0, e.target.position.z - combat.position.z);
+    if (away.lengthSq() > 1e-6) away.normalize();
+    else away.set(Math.sin(combat.attackAimYaw), 0, Math.cos(combat.attackAimYaw));
+    this.contact.set(
+      e.target.position.x - away.x * e.target.hurtRadius,
+      combat.position.y + 0.15,
+      e.target.position.z - away.z * e.target.hurtRadius,
+    );
+    this.dir.copy(away).multiplyScalar(-0.3);
+    this.dir.y += 0.6;
+    sparks.burst(this.contact, this.dir, {
+      count: 10,
+      speed: [2, 6],
+      spread: 1.2,
+      life: [0.1, 0.25],
+      thickness: 0.01,
+      color: 0xcfe6ff,
+      hotColor: 0xffffff,
+      intensity: 3,
+      gravity: 1,
+    });
+    flashes.spawn(this.contact, { size: 0.35, life: 0.08, color: 0xe8f4ff, intensity: 2.2 });
   }
 
   private onDamaged(e: Extract<CombatEvent, { type: 'damaged' }>): void {

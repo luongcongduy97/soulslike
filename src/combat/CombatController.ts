@@ -15,6 +15,7 @@ import {
   type Damageable,
   type DamageResult,
   type DamageSource,
+  type HitOptions,
   type MotionOverride,
   type Riposteable,
 } from './CombatTypes';
@@ -202,7 +203,13 @@ export class CombatController implements Damageable {
     this.writeMotion();
   }
 
-  applyDamage(amount: number, poiseDamage: number, hitDirection: THREE.Vector3, source: DamageSource): DamageResult {
+  applyDamage(
+    amount: number,
+    poiseDamage: number,
+    hitDirection: THREE.Vector3,
+    source: DamageSource,
+    options?: HitOptions,
+  ): DamageResult {
     const result: DamageResult = { applied: 0, dodged: false, staggered: false, killed: false };
     if (this._state === 'dead') return result;
     if (this.isParryActive && this.facesSource(source)) return this.deflect(result, source);
@@ -241,6 +248,10 @@ export class CombatController implements Damageable {
       this.knockSpeed = this.config.hitstunKnockback;
       this.knockDuration = this.config.hitstunDuration;
       this.setState('hitstun');
+    }
+    // Exact knockback distance (a blast shove): the shove decays linearly over the state's knock duration.
+    if (options?.knockbackDistance !== undefined && !result.killed) {
+      this.knockSpeed = (2 * options.knockbackDistance) / Math.max(this.knockDuration, 1e-3);
     }
     this.stateTime = 0;
     this.emit({ type: 'damaged', amount: result.applied, result, source });

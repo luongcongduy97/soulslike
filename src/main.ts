@@ -21,6 +21,7 @@ import { BossVfx } from '@/game/BossVfx';
 import { HealVfx } from '@/game/HealVfx';
 import { BossPhaseVfx } from '@/game/BossPhaseVfx';
 import { PostureVfx } from '@/game/PostureVfx';
+import { BurstWarningVfx } from '@/game/BurstWarningVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
@@ -336,6 +337,8 @@ const bossPhaseVfx = new BossPhaseVfx({
 const bossVfx = new BossVfx({ boss, sparks, flashes, waves, scene, isFrozen: () => combat.isInHitstop });
 // Posture break cue (burst, pulsing beacon while the boss is open) and the critical riposte impact.
 const postureVfx = new PostureVfx({ combat, boss, sparks, flashes, waves, scene });
+// Ground warning for the phase-2 burst's blast radius: fills during the roar, flashes when it goes off.
+const burstWarning = new BurstWarningVfx({ boss, scene });
 
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
@@ -347,6 +350,15 @@ const offBossEvents = boss.onEvent((e) => {
       break;
     case 'postureBroken':
       hud.log('POSTURE BROKEN - riposte!');
+      break;
+    case 'burstHit':
+      hud.log(
+        e.result.parried
+          ? 'BURST PARRIED'
+          : e.result.dodged
+            ? 'BURST dodged'
+            : `BURST hit -${e.result.applied.toFixed(0)}`,
+      );
       break;
     case 'phaseTransition':
       hud.log('BOSS ENRAGED - PHASE 2');
@@ -380,6 +392,7 @@ const flow = new GameFlow({
     hitVfx.clear();
     healVfx.clear();
     postureVfx.clear();
+    burstWarning.clear();
     bossVfx.clear();
     bossPhaseVfx.clear();
     bossTrail?.clear();
@@ -469,6 +482,7 @@ engine.update = (dt) => {
   hitVfx.update(dt);
   healVfx.update(dt);
   postureVfx.update(dt);
+  burstWarning.update(dt);
   bossTrail?.update(dt);
   trailStyler.update(dt);
   hitbox.update();
@@ -516,6 +530,7 @@ import.meta.hot?.dispose(() => {
   hitVfx.dispose();
   healVfx.dispose();
   postureVfx.dispose();
+  burstWarning.dispose();
   bossTrail?.dispose();
   graceAura.dispose();
   audioControls.destroy();

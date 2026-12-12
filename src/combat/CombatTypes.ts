@@ -18,6 +18,14 @@ export interface DamageResult {
   killed: boolean;
   /** The hit was deflected by a parry: no damage, and the attacker should be interrupted. */
   parried?: boolean;
+  /** The target is momentarily untouchable (the boss's phase-change roar): no damage, `dodged` is also set. */
+  invulnerable?: boolean;
+}
+
+/** Extras an attacker can attach to a hit. */
+export interface HitOptions {
+  /** Push the victim exactly this far (metres) along the hit direction, whatever state the hit leaves it in. */
+  knockbackDistance?: number;
 }
 
 export interface Damageable extends DamageSource {
@@ -25,7 +33,13 @@ export interface Damageable extends DamageSource {
   readonly hurtRadius: number;
   readonly isAlive: boolean;
   /** `hitDirection` is horizontal, normalized, and points away from the attacker. */
-  applyDamage(amount: number, poiseDamage: number, hitDirection: THREE.Vector3, source: DamageSource): DamageResult;
+  applyDamage(
+    amount: number,
+    poiseDamage: number,
+    hitDirection: THREE.Vector3,
+    source: DamageSource,
+    options?: HitOptions,
+  ): DamageResult;
 }
 
 /** A target that can be posture-broken and finished with a critical riposte (the boss). */

@@ -45,12 +45,30 @@ export interface BossAttackScale {
   readonly size?: number;
 }
 
+/** The shockwave that goes off at the moment of the phase-2 roar's burst. */
+export interface BossBurstConfig {
+  /** Flat radius around the boss, in metres. Roll i-frames, a parry, or standing outside it all avoid it. */
+  readonly radius: number;
+  readonly damage: number;
+  readonly poiseDamage: number;
+  /** How far (metres) the hit shoves the player straight away from the boss. */
+  readonly knockback: number;
+}
+
 export interface BossPhase2Config {
   /** Phase 2 starts when HP falls to this fraction of max HP. */
   readonly hpFraction: number;
   /** Length of the transition roar, and how far into it the burst fires (seconds). */
   readonly transitionDuration: number;
   readonly burstTime: number;
+  /**
+   * How much faster every attack plays out in phase 2: wind-up, swing, hit window and forward step all take
+   * 1 / scale as long (1.18 = about 18% faster; the lunge keeps its distance). Recovery is tuned separately.
+   */
+  readonly attackSpeedScale: number;
+  /** Floor (seconds) for a chained follow-up's wind-up, so even the quickest link stays readable. */
+  readonly minChainTelegraph: number;
+  readonly burst: BossBurstConfig;
   /** Multiplier on every attack's recovery time (below 1 = faster, ~0.82 is 18% faster). */
   readonly recoveryScale: number;
   /** Multiplier on the pause between attacks. */
@@ -143,9 +161,12 @@ export const DEFAULT_BOSS_CONFIG: BossConfig = {
     hpFraction: 0.5,
     transitionDuration: 2.2,
     burstTime: 1.1,
-    recoveryScale: 0.82,
-    cooldownScale: 0.8,
-    moveSpeedScale: 1.1,
+    attackSpeedScale: 1.18,
+    minChainTelegraph: 0.4,
+    burst: { radius: 6, damage: 28, poiseDamage: 30, knockback: 3.5 },
+    recoveryScale: 0.72,
+    cooldownScale: 0.62,
+    moveSpeedScale: 1.18,
     chainChance: 0.6,
     chainFalloff: 0.6,
     maxChain: 2,
@@ -207,7 +228,10 @@ export const createBossConfig = (overrides: Partial<BossConfig> = {}): BossConfi
   if (p.burstTime < 0 || p.burstTime >= p.transitionDuration) {
     throw new Error('BossConfig.phase2.burstTime must be inside the transition');
   }
-  if (p.chainTelegraphScale <= 0 || p.recoveryScale <= 0) throw new Error('BossConfig.phase2 scales must be positive');
+  if (p.chainTelegraphScale <= 0 || p.recoveryScale <= 0 || p.attackSpeedScale <= 0) {
+    throw new Error('BossConfig.phase2 scales must be positive');
+  }
+  if (p.burst.radius <= 0 || p.burst.damage < 0 || p.burst.knockback < 0) throw new Error('BossConfig.phase2.burst is invalid');
   const post = config.posture;
   if (post.riposteMinRemaining + post.riposteReadyAfter >= config.staggerDuration) {
     throw new Error('BossConfig.posture riposte window does not fit inside staggerDuration');
@@ -236,9 +260,11 @@ export type BossEvent =
   | { type: 'recovered' }
   | { type: 'died' }
   /** Phase change begins: the boss stops what it is doing and roars for `duration` seconds. */
-  | { type: 'phaseTransition'; phase: BossPhase; duration: number; burstTime: number }
+  | { type: 'phaseTransition'; phase: BossPhase; duration: number; burstTime: number; burstRadius: number }
   /** The roar's burst moment (`burstTime` into the transition): ignition, shockwave, camera shake. */
-  | { type: 'phaseBurst'; phase: BossPhase }
+  | { type: 'phaseBurst'; phase: BossPhase; radius: number }
+  /** The burst's shockwave reached the player; `result` says whether it hit, was dodged by i-frames, or was parried. */
+  | { type: 'burstHit'; result: DamageResult }
   /** Posture broke: the boss is down and open to a critical riposte (fires right after 'staggered'). */
   | { type: 'postureBroken' }
   /** The player parried this attack: it is cancelled; `broke` is true when the parry also broke posture. */

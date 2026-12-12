@@ -30,15 +30,29 @@ export const buildPhase2Attacks = (config: BossConfig): Phase2Attacks => {
 
   for (const base of config.attacks) {
     const scale = p.attackScale[base.id];
+    const speed = p.attackSpeedScale;
+    const quicker = (seconds: number): number => seconds / speed;
     const tuned: BossAttackConfig = {
       ...base,
+      // Everything that plays out in time runs `speed` times faster, so the telegraph, the strike and the clip fitted
+      // to it all agree. The forward step keeps its distance: speed up by the same factor it is shortened by.
+      telegraphTime: quicker(base.telegraphTime),
+      duration: quicker(base.duration),
+      swingStart: quicker(base.swingStart),
+      swingEnd: quicker(base.swingEnd),
+      hitWindow: [quicker(base.hitWindow[0]), quicker(base.hitWindow[1])],
+      stepSpeed: base.stepSpeed * speed,
+      stepStart: quicker(base.stepStart),
+      stepDuration: quicker(base.stepDuration),
       recoveryTime: base.recoveryTime * p.recoveryScale,
       damage: base.damage * (scale?.damage ?? 1),
       poiseDamage: base.poiseDamage * (scale?.poise ?? 1),
       shape: scale?.size !== undefined ? scaleShape(base.shape, scale.size) : base.shape,
     };
     standard.set(base.id, tuned);
-    chained.set(base.id, { ...tuned, telegraphTime: base.telegraphTime * p.chainTelegraphScale });
+    // A chained follow-up winds up quicker still, but never faster than `minChainTelegraph` (and never slower than the standard one).
+    const chainedTelegraph = Math.min(tuned.telegraphTime, Math.max(p.minChainTelegraph, tuned.telegraphTime * p.chainTelegraphScale));
+    chained.set(base.id, { ...tuned, telegraphTime: chainedTelegraph });
   }
 
   return { standard, chained };

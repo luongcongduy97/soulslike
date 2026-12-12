@@ -164,6 +164,13 @@ export class ArenaBoss implements Riposteable {
   get isEngaged(): boolean { return this.engaged && this._state !== 'dead'; }
   get currentAttack(): BossAttackConfig | null { return this.attack; }
   get phase(): BossPhase { return this._phase; }
+  /** True during the phase-change roar: nothing damages the boss until it ends. */
+  get isInvulnerable(): boolean { return this._state === 'roar'; }
+  /** 0..1 progress of the roar toward its burst (0 outside the roar, and once the burst has gone off). */
+  get burstProgress(): number {
+    if (this._state !== 'roar' || this.burstEmitted) return 0;
+    return Math.min(1, this.stateTime / Math.max(this.config.phase2.burstTime, 1e-3));
+  }
   /** HP at (or below) which phase 2 begins; handy for a boss-bar marker. */
   get phase2Threshold(): number { return this.config.maxHp * this.config.phase2.hpFraction; }
   get facingYaw(): number { return this.yaw; }
@@ -222,11 +229,19 @@ export class ArenaBoss implements Riposteable {
     const result: DamageResult = { applied: 0, dodged: false, staggered: false, killed: false };
     if (this._state === 'dead') return result;
 
+    // The phase-change roar is untouchable: no HP, no posture, no hit-stop. `invulnerable` lets the player's
+    // feedback play a deflection clink instead of a hit.
+    if (this._state === 'roar') {
+      result.dodged = true;
+      result.invulnerable = true;
+      return result;
+    }
+
     if (!this.engaged) this.engage();
 
     const staggered = this._state === 'stagger';
-    // The phase-change roar is un-staggerable: poise is ignored until it ends.
-    const roaring = this._state === 'roar';
+    // (The phase-change roar never gets this far: it is invulnerable, see above.)
+    const roaring = false;
     result.applied = Math.min(this._hp, Math.max(0, amount) * (staggered ? this.config.staggerDamageMultiplier : 1));
     this._hp -= result.applied;
     this.rig.trigger(staggered ? 1 : 0.7);
@@ -607,7 +622,13 @@ export class ArenaBoss implements Riposteable {
     this._poise = this.config.maxPoise;
     this.engaged = true;
     this.setState('roar');
-    this.emit({ type: 'phaseTransition', phase: 2, duration: p.transitionDuration, burstTime: p.burstTime });
+    this.emit({
+      type: 'phaseTransition',
+      phase: 2,
+      duration: p.transitionDuration,
+      burstTime: p.burstTime,
+      burstRadius: p.burst.radius,
+    });
   }
 
   private updateRoar(dt: number): void {
@@ -621,12 +642,35 @@ export class ArenaBoss implements Riposteable {
     this.yaw = turnToward(this.yaw, this.yawToTarget(), this.config.telegraphTurnRate * 0.6 * dt);
     if (!this.burstEmitted && this.stateTime >= p.burstTime) {
       this.burstEmitted = true;
-      this.emit({ type: 'phaseBurst', phase: 2 });
+      this.emit({ type: 'phaseBurst', phase: 2, radius: p.burst.radius });
+      this.burstBlast();
     }
     if (this.stateTime >= p.transitionDuration) {
       this.cooldown = 0.45;
       this.setState('strafe');
     }
+  }
+
+  /**
+   * The roar's burst: a radial shockwave around the boss. Anyone inside `burst.radius` takes damage and is shoved
+   * straight away. It goes through the normal `applyDamage` path, so roll i-frames dodge it and a well-timed parry
+   * deflects it (no damage, no shove); standing outside the radius avoids it too.
+   */
+  private burstBlast(): void {
+    const b = this.config.phase2.burst;
+    const target = this.target;
+    if (!target.isAlive) return;
+    const dx = target.position.x - this.position.x;
+    const dz = target.position.z - this.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > b.radius + target.hurtRadius) return;
+    if (Math.abs(target.position.y - this.position.y) > this.config.verticalReach) return;
+
+    const direction = new THREE.Vector3(dx, 0, dz);
+    if (dist > 1e-3) direction.normalize();
+    else direction.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    const result = target.applyDamage(b.damage, b.poiseDamage, direction, this, { knockbackDistance: b.knockback });
+    this.emit({ type: 'burstHit', result });
   }
 
   /** End of an attack: in phase 2 it may roll straight into a follow-up instead of the recovery window. */

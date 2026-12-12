@@ -304,7 +304,117 @@ function resolveSword(pose) {
   const lean = (pose.H?.[0] ?? 0) + (pose.SP?.[0] ?? 0) + (pose.CH?.[0] ?? 0);
   const compensate = !raw && Math.abs(pose.H?.[0] ?? 0) < 45;
   const hand = wrist || bladeRoll ? { RH: pose.RH ?? [-wrist, bladeRoll, 0] } : {};
-  return { ...pose, ...hand, ...aim(upper, yaw, elev + (compensate ? lean : 0) - wrist, roll) };
+  let forearm = elev + (compensate ? lean : 0) - wrist;
+  // Relaxed carry (flexed wrist, arm hanging): a torso leaning back would push the forearm behind a straight elbow.
+  // Stop just short of straight and let the blade ride up with the torso instead.
+  if (wrist) forearm = Math.max(forearm, -MAX_ELBOW - upper);
+  return { ...pose, ...hand, ...aim(upper, yaw, forearm, roll) };
+}
+const MAX_ELBOW = 84; // RLA x at which the elbow counts as straight enough (90 = dead straight)
+
+// --- timing curves ---------------------------------------------------------------------------------------------
+// An easing maps a segment's time (0..1) to pose progress (0..1). hermite(m0, m1) sets the start / end speed relative
+// to linear (monotonic while m0^2 + m1^2 <= 9), so speed can be carried through a key instead of stopping on it.
+const hermite = (m0, m1) => (u) => (u ** 3 - 2 * u ** 2 + u) * m0 + (3 * u ** 2 - 2 * u ** 3) + (u ** 3 - u ** 2) * m1;
+const linear = (u) => u;
+const easeIn = (u) => u * u; // accelerate: gravity, drops
+const easeOut = (u) => 1 - (1 - u) ** 2; // decelerate: hit flinches, follow-through, settling
+const easeInOut = hermite(0, 0); // rest to rest: wind-ups, recoveries
+const easeSwing = hermite(0, 1); // strikes: accelerate, then arrive at average speed so the follow-through can take over
+const easeChop = hermite(0, 0.6); // overhead strikes into the floor: peak mid-swing and already braking at impact
+const easeFall = (u) => 4 * u ** 3 - 3 * u ** 4; // weighted drop: speed peaks late, then lands without a dead stop
+const carryOut = hermite(0, 0.15), carryIn = hermite(1.5, 0); // a big return flowing into a small one without stopping
+const EASE_FPS = 60;
+
+/**
+ * Follow-through: used in place of an easing on the segment after a strike. Each bone leaves the previous key at the
+ * speed it arrived with and comes to rest on the next one, running past it and settling back if the momentum calls for
+ * it. `body` scales the momentum kept by the hips and legs (feet are planted), `torso` by the spine and chest, `blade`
+ * by the sword arm; the last two come down where the blade is already at the floor.
+ */
+const momentum = ({ blade = 1, body = 0.3, torso = 1 } = {}) => ({ blade, body, torso });
+const gainFor = (ease, trackName) => (/^Hips|Leg|Foot/.test(trackName) ? ease.body : /^Right(Upper|Lower)Arm|^RightHand/.test(trackName) ? ease.blade : /^Spine|^Chest/.test(trackName) ? ease.torso : 1);
+const rotationVector = (q) => {
+  const sign = q.w < 0 ? -1 : 1, sin = Math.hypot(q.x, q.y, q.z);
+  const k = sin < 1e-9 ? 2 : (2 * Math.atan2(sin, sign * q.w)) / sin;
+  return new THREE.Vector3(q.x, q.y, q.z).multiplyScalar(k * sign);
+};
+const fromRotationVector = (v) => {
+  const angle = v.length();
+  return angle < 1e-9 ? new THREE.Quaternion() : new THREE.Quaternion().setFromAxisAngle(v.clone().divideScalar(angle), angle);
+};
+/** Cubic from `from` (velocity `carried`, per unit of u) to `from + travel` (velocity 0). */
+const settle = (u, carried, travel) => (u ** 3 - 2 * u ** 2 + u) * carried + (3 * u ** 2 - 2 * u ** 3) * travel;
+
+/** Appends the in-between keys of a momentum segment, continuing from the last two keys already in `times` / `values`. */
+function pushMomentum(ease, track, i, times, values) {
+  const size = track.getValueSize(), n = times.length;
+  const t0 = track.times[i - 1], t1 = track.times[i], steps = Math.max(2, Math.ceil((t1 - t0) * EASE_FPS));
+  const stretch = ((t1 - t0) / (times[n - 1] - times[n - 2])) * gainFor(ease, track.name);
+  const prev = values.slice((n - 2) * size, (n - 1) * size), from = values.slice((n - 1) * size), to = [...track.values.slice(i * size, (i + 1) * size)];
+  if (size === 4) {
+    const q0 = new THREE.Quaternion().fromArray(from);
+    const carried = rotationVector(new THREE.Quaternion().fromArray(prev).invert().multiply(q0)).multiplyScalar(stretch);
+    const travel = rotationVector(q0.clone().invert().multiply(new THREE.Quaternion().fromArray(to)));
+    for (let s = 1; s < steps; s++) {
+      const u = s / steps, r = new THREE.Vector3(...['x', 'y', 'z'].map((a) => settle(u, carried[a], travel[a])));
+      times.push(t0 + (t1 - t0) * u);
+      values.push(...q0.clone().multiply(fromRotationVector(r)).toArray());
+    }
+  } else {
+    for (let s = 1; s < steps; s++) {
+      const u = s / steps;
+      times.push(t0 + (t1 - t0) * u);
+      values.push(...from.map((v, k) => v + settle(u, (v - prev[k]) * stretch, to[k] - v)));
+    }
+  }
+}
+
+/**
+ * makeClip plus eased timing. A key is [t, pose, easing], where `easing` shapes the segment that ARRIVES at that key
+ * (default linear). In-between keys are sampled from makeClip's own interpolation at a warped time, so they stay on the
+ * same path between the authored poses; the authored keys are copied unchanged at their original times.
+ */
+function easedClip(rig, name, duration, keys) {
+  const clip = makeClip(rig, name, duration, keys);
+  for (const track of clip.tracks) {
+    const size = track.getValueSize();
+    const interpolant = track.createInterpolant(new Float32Array(size));
+    const times = [track.times[0]];
+    const values = [...track.values.slice(0, size)];
+    for (let i = 1; i < keys.length; i++) {
+      const ease = keys[i][2] ?? linear;
+      const t0 = track.times[i - 1], t1 = track.times[i];
+      if (typeof ease === 'object') pushMomentum(ease, track, i, times, values);
+      else {
+        const steps = ease === linear ? 1 : Math.max(2, Math.ceil((t1 - t0) * EASE_FPS));
+        for (let s = 1; s < steps; s++) {
+          times.push(t0 + ((t1 - t0) * s) / steps);
+          values.push(...interpolant.evaluate(t0 + (t1 - t0) * ease(s / steps)));
+        }
+      }
+      times.push(t1);
+      values.push(...track.values.slice(i * size, (i + 1) * size));
+    }
+    if (track instanceof THREE.QuaternionKeyframeTrack) {
+      const tmp = new THREE.Quaternion(), last = new THREE.Quaternion();
+      for (let i = 4; i < values.length; i += 4) {
+        last.fromArray(values, i - 4);
+        if (tmp.fromArray(values, i).dot(last) < 0) for (let k = 0; k < 4; k++) values[i + k] *= -1;
+      }
+    }
+    track.times = new Float32Array(times);
+    track.values = new Float32Array(values);
+  }
+  return clip;
+}
+
+/** Fails the build rather than exporting a NaN / Infinity keyframe. */
+function assertFinite(clip) {
+  for (const track of clip.tracks) {
+    if (!track.times.every(Number.isFinite) || !track.values.every(Number.isFinite)) throw new Error(`${clip.name}: non-finite keyframe in ${track.name}`);
+  }
+  return clip;
 }
 
 /** n samples of fn(phase) over one loop; the last key repeats the first so the clip loops seamlessly. */
@@ -319,7 +429,11 @@ function aim(upper, yaw, elev, roll = -6) {
   const a = rad(upper), e = rad(elev), w = rad(yaw);
   const d = [Math.cos(e) * Math.sin(w), Math.sin(e), Math.cos(e) * Math.cos(w)];
   const u = [d[0], d[1] * Math.cos(a) + d[2] * Math.sin(a), -d[1] * Math.sin(a) + d[2] * Math.cos(a)];
-  return { RUA: [upper, deg(Math.atan2(u[0], u[2])), roll], RLA: [deg(-Math.asin(clamp(u[1], -1, 1))), 0, 0] };
+  let twist = deg(Math.atan2(u[0], u[2])), elbow = deg(-Math.asin(clamp(u[1], -1, 1)));
+  // A target past a straight elbow (torso leaning back) would otherwise roll the upper arm ~180 degrees to reach it.
+  // Take the other solution for the SAME forearm direction: upper arm stays put, elbow goes past 90.
+  if (u[2] < 0 && u[1] < 0) { twist = deg(Math.atan2(-u[0], -u[2])); elbow = 180 - elbow; }
+  return { RUA: [upper, twist, roll], RLA: [elbow, 0, 0] };
 }
 
 // ===================================================================================================================
@@ -432,9 +546,11 @@ function playerClips(rig) {
     LUL: [-12, 0, 3], LLL: [14, 0, 0], RUL: [8, 0, -3], RLL: [14, 0, 0],
   };
   const P = (o) => ({ ...IDLE, ...o });
+  // Exactly what Idle shows at phase 0. Action clips start and end on this so the cape and left arm don't pop.
+  const REST = P({ LUA: [-10, 0, 2], C1: [5, 0, 0], C2: [9, 0, 0] });
   const clips = [];
 
-  clips.push(makeClip(rig, 'Idle', 2.2, cycle(8, (f) => {
+  clips.push(makeClip(rig, 'Idle', 2.2, cycle(24, (f) => {
     const b = Math.sin(f);
     return P({ hy: -0.01 + b * 0.006, SP: [5 + b * 1.4, 0, 0], CH: [3 + b * 1.2, 0, 0], HD: [-5 - b * 1.2, 0, 0],
       LUA: [LEAD.LUA[0] + b * 1.5, 0, 2], sword: [GUARD[0] + b * 1.2, GUARD[1], GUARD[2] + b, GUARD[3], false, GUARD[5]], C1: [5 + b * 1.5, 0, 0], C2: [9 + b * 2.5, 0, 0] });
@@ -452,26 +568,30 @@ function playerClips(rig) {
       C1: [8 + lean * 1.2 + 4 * Math.sin(2 * f), 0, 0], C2: [14 + lean * 1.8 + 6 * Math.sin(2 * f + 1), 0, 0],
     });
   };
-  clips.push(makeClip(rig, 'Walk', 1.0, cycle(12, gait(26, 40, 4, 22, 0.02, 4))));
-  clips.push(makeClip(rig, 'Run', 0.7, cycle(12, gait(45, 85, 16, 42, 0.05, 40))));
+  clips.push(makeClip(rig, 'Walk', 1.0, cycle(24, gait(26, 40, 4, 22, 0.02, 4))));
+  clips.push(makeClip(rig, 'Run', 0.7, cycle(24, gait(45, 85, 16, 42, 0.05, 40))));
 
   // Roll: tucked, sword held sideways so it spins around its own axis instead of through the floor.
+  // The sword is longer than the clearance under a tumbling body, so it cannot lie front-to-back. It is laid across the
+  // body along the roll axis, centred over it, with explicit arm angles (no `sword` solver).
+  const ACROSS = { sword: undefined, RUA: [1, -12, -85], RLA: [-2, 0, 0], RH: [-95, 0, -1] };
+  const HALFWAY = { sword: undefined, RUA: [8, 10, -33], RLA: [11, 0, 0], RH: [-71, 0, 9] }; // between guard and ACROSS
   const TUCK = P({ SP: [38, 0, 0], CH: [28, 0, 0], NK: [10, 0, 0], HD: [8, 0, 0], LUL: [-95, 0, 4], LLL: [115, 0, 0], RUL: [-95, 0, -4], RLL: [115, 0, 0],
-    LUA: [-60, 0, 25], LLA: [-70, 0, 0], sword: [0, -90, 0, -6, true] });
-  clips.push(makeClip(rig, 'Dodge_Roll', 0.55, [
-    [0, P({})],
-    [0.1, P({ SP: [20, 0, 0], H: [8, 0, 0], hy: -0.3, LUL: [-50, 0, 0], LLL: [60, 0, 0], RUL: [-50, 0, 0], RLL: [60, 0, 0], sword: [-10, -60, 0, -6, true] })],
-    ...[[0.2, 70], [0.34, 140], [0.48, 210], [0.62, 280], [0.76, 340]].map(([t, a]) => [t, { ...TUCK, H: [a, 0, 0], hy: -0.42 }]),
-    [0.88, P({ SP: [25, 0, 0], H: [360, 0, 0], hy: -0.25, LUL: [-40, 0, 0], LLL: [60, 0, 0], RUL: [-40, 0, 0], RLL: [60, 0, 0], sword: [-10, -40, 0, -6, true] })],
-    [1, P({})],
+    LUA: [-60, 0, 25], LLA: [-70, 0, 0], ...ACROSS });
+  clips.push(easedClip(rig, 'Dodge_Roll', 0.55, [
+    [0, REST],
+    [0.1, P({ SP: [20, 0, 0], H: [8, 0, 0], hy: -0.3, LUL: [-50, 0, 0], LLL: [60, 0, 0], RUL: [-50, 0, 0], RLL: [60, 0, 0], ...HALFWAY }), hermite(0, 1.5)],
+    ...[[0.2, 70], [0.34, 140], [0.48, 210], [0.62, 280], [0.76, 340]].map(([t, a], i) => [t, { ...TUCK, H: [a, 0, 0], hy: -0.42 }, i === 0 ? hermite(1, 0.8) : linear]),
+    [0.88, P({ SP: [25, 0, 0], H: [360, 0, 0], hy: -0.25, LUL: [-40, 0, 0], LLL: [60, 0, 0], RUL: [-40, 0, 0], RLL: [60, 0, 0], ...HALFWAY }), hermite(1.6, 0.5)],
+    [1, REST, hermite(0.8, 0)],
   ]));
 
-  clips.push(makeClip(rig, 'Backstep', 0.45, [
-    [0, P({})],
-    [0.25, P({ hy: -0.1, H: [-6, 0, 0], SP: [-6, 0, 0], LUL: [-30, 0, 4], LLL: [50, 0, 0], RUL: [10, 0, -4], RLL: [40, 0, 0] })],
-    [0.55, P({ hy: 0.1, H: [-10, 0, 0], SP: [-10, 0, 0], HD: [2, 0, 0], LUL: [-20, 0, 6], LLL: [40, 0, 0], RUL: [-25, 0, -6], RLL: [50, 0, 0], sword: [GUARD[0] - 6, GUARD[1], GUARD[2] - 5, GUARD[3], false, GUARD[5]] })],
-    [0.85, P({ hy: -0.06, SP: [10, 0, 0], LUL: [-25, 0, 2], LLL: [45, 0, 0], RUL: [-25, 0, -2], RLL: [45, 0, 0] })],
-    [1, P({})],
+  clips.push(easedClip(rig, 'Backstep', 0.45, [
+    [0, REST],
+    [0.25, P({ hy: -0.1, H: [-6, 0, 0], SP: [-6, 0, 0], LUL: [-30, 0, 4], LLL: [50, 0, 0], RUL: [10, 0, -4], RLL: [40, 0, 0] }), easeInOut],
+    [0.55, P({ hy: 0.1, H: [-10, 0, 0], SP: [-10, 0, 0], HD: [2, 0, 0], LUL: [-20, 0, 6], LLL: [40, 0, 0], RUL: [-25, 0, -6], RLL: [50, 0, 0], sword: [GUARD[0] - 6, GUARD[1], GUARD[2] - 5, GUARD[3], false, GUARD[5]] }), easeOut],
+    [0.85, P({ hy: -0.06, SP: [10, 0, 0], LUL: [-25, 0, 2], LLL: [45, 0, 0], RUL: [-25, 0, -2], RLL: [45, 0, 0] }), easeFall],
+    [1, REST, easeInOut],
   ]));
 
   // Horizontal slashes: torso twist + arm yaw. Facing +Z, the right side is -X, so a right-to-left cut ends at +X.
@@ -482,52 +602,58 @@ function playerClips(rig) {
   const windL = P({ H: [0, 10, 0], SP: [8, 24, 0], CH: [4, 18, 0], HD: [-3, -14, 0], sword: [-40, 34, 4, -6, false, 0, 90], LUA: [-5, 0, 40], hy: -0.04, ...legsLunge });
   const cutR = P({ H: [0, -10, 0], SP: [14, -20, 0], CH: [8, -16, 0], HD: [-3, 14, 0], sword: [-44, -30, 0, -6, false, 0, 90], LUA: [-5, 0, 30], hy: -0.07, LUL: [-18, 0, 2], RUL: [12, 0, -2], LLL: [18, 0, 0], RLL: [10, 0, 0] });
   const followR = { ...cutR, sword: [-40, -46, 4, -6, false, 0, 90], SP: [16, -26, 0] };
-  clips.push(makeClip(rig, 'Light_Attack_1', 0.6, [[0, P({})], [0.16, windR], [0.3, cutL], [0.45, followL], [0.75, P({ SP: [6, 6, 0] })], [1, P({})]]));
-  clips.push(makeClip(rig, 'Light_Attack_2', 0.62, [[0, P({})], [0.16, windL], [0.3, cutR], [0.46, followR], [0.75, P({ SP: [6, -6, 0] })], [1, P({})]]));
+  clips.push(easedClip(rig, 'Light_Attack_1', 0.6, [
+    [0, REST], [0.16, windR, easeInOut], [0.3, cutL, easeSwing], [0.55, followL, momentum()], [0.8, P({ SP: [6, 6, 0] }), carryOut], [1, REST, carryIn],
+  ]));
+  clips.push(easedClip(rig, 'Light_Attack_2', 0.62, [
+    [0, REST], [0.16, windL, easeInOut], [0.3, cutR, easeSwing], [0.55, followR, momentum()], [0.8, P({ SP: [6, -6, 0] }), carryOut], [1, REST, carryIn],
+  ]));
 
   const chopUp = P({ SP: [-10, -8, 0], CH: [-8, -6, 0], HD: [-6, 0, 0], sword: [-130, 0, 78], LUA: [-70, 0, 30], LLA: [-30, 0, 0], H: [-4, 0, 0], hy: 0.02, LUL: [-10, 0, 0], RUL: [12, 0, 0] });
   const chopDown = P({ SP: [34, 0, 0], CH: [20, 0, 0], HD: [8, 0, 0], sword: [-30, 0, -22], LUA: [-20, 0, 22], LLA: [-50, 0, 0], H: [8, 0, 0], hy: -0.16, LUL: [-46, 0, 2], LLL: [50, 0, 0], RUL: [22, 0, -2], RLL: [26, 0, 0] });
-  clips.push(makeClip(rig, 'Light_Attack_3', 0.9, [[0, P({})], [0.18, chopUp], [0.34, chopDown], [0.5, { ...chopDown, SP: [28, 0, 0] }], [0.78, P({ SP: [8, 0, 0] })], [1, P({})]]));
+  clips.push(easedClip(rig, 'Light_Attack_3', 0.9, [
+    [0, REST], [0.18, chopUp, easeInOut], [0.34, chopDown, easeChop], [0.56, { ...chopDown, SP: [28, 0, 0] }, momentum({ blade: 0.5 })], [0.8, P({ SP: [8, 0, 0] }), carryOut], [1, REST, carryIn],
+  ]));
   const heavyDown = { ...chopDown, SP: [40, 0, 0], CH: [24, 0, 0], sword: [-28, 0, -26], hy: -0.24, H: [10, 0, 0], LUL: [-56, 0, 2], LLL: [60, 0, 0] };
-  clips.push(makeClip(rig, 'Heavy_Attack', 1.1, [
-    [0, P({})],
-    [0.22, P({ SP: [-6, -8, 0], sword: [-80, -4, 36], H: [-2, 0, 0], hy: -0.05, LUL: [-12, 0, 0], LLL: [20, 0, 0], RUL: [10, 0, 0], RLL: [20, 0, 0] })],
-    [0.4, { ...chopUp, SP: [-16, -10, 0], sword: [-150, 0, 70], hy: 0.06, H: [-8, 0, 0] }],
-    [0.52, heavyDown],
-    [0.62, { ...heavyDown, SP: [42, 0, 0], sword: [-26, 0, -30], hy: -0.26 }],
-    [0.85, P({ SP: [14, 0, 0], sword: [-28, 4, -10], hy: -0.1, LUL: [-24, 0, 2], LLL: [30, 0, 0] })],
-    [1, P({})],
+  clips.push(easedClip(rig, 'Heavy_Attack', 1.1, [
+    [0, REST],
+    [0.22, P({ SP: [-6, -8, 0], sword: [-80, -4, 36], H: [-2, 0, 0], hy: -0.05, LUL: [-12, 0, 0], LLL: [20, 0, 0], RUL: [10, 0, 0], RLL: [20, 0, 0] }), hermite(0, 1)],
+    [0.4, { ...chopUp, SP: [-16, -10, 0], sword: [-150, 0, 70], hy: 0.06, H: [-8, 0, 0] }, hermite(1.2, 0)],
+    [0.52, heavyDown, easeChop],
+    [0.7, { ...heavyDown, SP: [42, 0, 0], sword: [-26, 0, -30], hy: -0.26 }, momentum({ blade: 0.3, torso: 0.2 })],
+    [0.87, P({ SP: [14, 0, 0], sword: [-28, 4, -10], hy: -0.1, LUL: [-24, 0, 2], LLL: [30, 0, 0] }), hermite(0, 1)],
+    [1, REST, hermite(1, 0)],
   ]));
 
   const drinkLeft = { LUA: [-85, 0, -26], LLA: [-125, 0, 0], HD: [-26, 0, 0], SP: [-8, 0, 0], hy: -0.02 };
-  clips.push(makeClip(rig, 'Drink', 1.1, [
-    [0, P({})],
-    [0.3, P({ LUA: [-70, 0, -18], LLA: [-105, 0, 0], HD: [-14, 0, 0], SP: [-4, 0, 0], hy: -0.02 })],
-    [0.5, P(drinkLeft)], [0.78, P(drinkLeft)], [1, P({})],
+  clips.push(easedClip(rig, 'Drink', 1.1, [
+    [0, REST],
+    [0.3, P({ LUA: [-70, 0, -18], LLA: [-105, 0, 0], HD: [-14, 0, 0], SP: [-4, 0, 0], hy: -0.02 }), hermite(0, 0.6)],
+    [0.5, P(drinkLeft), hermite(1.4, 0)], [0.78, P(drinkLeft)], [1, REST, easeInOut],
   ]));
 
   const flail = aim(-10, 24, 14);
-  clips.push(makeClip(rig, 'Hit_Reaction', 0.4, [
-    [0, P({})],
-    [0.22, P({ SP: [-14, 8, 0], CH: [-10, 6, 0], HD: [-20, 10, 0], H: [-6, 0, 0], hy: -0.03, LUA: [20, 0, 20], ...flail, LUL: [-14, 0, 2], RUL: [14, 0, -2], LLL: [14, 0, 0] })],
-    [0.6, P({ SP: [8, 0, 0], HD: [4, 0, 0], hy: -0.02 })], [1, P({})],
+  clips.push(easedClip(rig, 'Hit_Reaction', 0.4, [
+    [0, REST],
+    [0.22, P({ SP: [-14, 8, 0], CH: [-10, 6, 0], HD: [-20, 10, 0], H: [-6, 0, 0], hy: -0.03, LUA: [20, 0, 20], sword: undefined, ...flail, LUL: [-14, 0, 2], RUL: [14, 0, -2], LLL: [14, 0, 0] }), easeOut],
+    [0.6, P({ SP: [8, 0, 0], HD: [4, 0, 0], hy: -0.02 }), easeInOut], [1, REST, easeInOut],
   ]));
   const hunch = (n) => P({ SP: [n, 0, 0], CH: [n * 0.6, 0, 0], HD: [n * 0.45, 0, 0], H: [6, 0, 0], hy: -0.22, LUA: [5, 0, 14], LLA: [-20, 0, 0], sword: [14, 6, -30], LUL: [-44, 0, 2], LLL: [60, 0, 0], RUL: [-24, 0, -2], RLL: [40, 0, 0] });
-  clips.push(makeClip(rig, 'Stagger', 0.9, [
-    [0, P({})],
-    [0.12, P({ SP: [-18, 10, 0], CH: [-12, 8, 0], HD: [-26, 10, 0], H: [-8, 0, 0], hy: -0.04, LUA: [30, 0, 30], sword: [10, 30, 20], LUL: [-16, 0, 2], RUL: [16, 0, -2], LLL: [20, 0, 0] })],
-    [0.32, hunch(38)], [0.72, hunch(34)], [1, P({})],
+  clips.push(easedClip(rig, 'Stagger', 0.9, [
+    [0, REST],
+    [0.12, P({ SP: [-18, 10, 0], CH: [-12, 8, 0], HD: [-26, 10, 0], H: [-8, 0, 0], hy: -0.04, LUA: [30, 0, 30], sword: [10, 30, 20], LUL: [-16, 0, 2], RUL: [16, 0, -2], LLL: [20, 0, 0] }), easeOut],
+    [0.32, hunch(38), easeFall], [0.72, hunch(34), easeInOut], [1, REST, easeInOut],
   ]));
 
   const lying = (z) => ({ H: [-90, 0, 0], hy: -0.64, SP: [0, 0, 0], CH: [0, 0, 0], HD: [0, 0, 0], LUL: [0, 0, z], LLL: [4, 0, 0], RUL: [0, 0, -z], RLL: [4, 0, 0], LUA: [0, 0, 40], LLA: [0, 0, 0], sword: [0, 0, -90, -40, true] });
-  clips.push(makeClip(rig, 'Death', 1.8, [
-    [0, P({})],
-    [0.14, P({ SP: [-16, 6, 0], CH: [-10, 0, 0], HD: [-22, 0, 0], H: [-6, 0, 0], hy: -0.03, LUA: [30, 0, 30], sword: [14, 20, 30, -30] })],
-    [0.34, P({ SP: [8, 0, 0], HD: [10, 0, 0], H: [4, 0, 0], hy: -0.36, LUL: [-30, 0, 4], LLL: [110, 0, 0], RUL: [-80, 0, -6], RLL: [100, 0, 0], LUA: [10, 0, 30], sword: [18, 10, -25, -24] })],
-    [0.6, P({ SP: [4, 0, 0], HD: [-10, 0, 0], H: [-48, 0, 0], hy: -0.54, LUL: [-30, 0, 4], LLL: [70, 0, 0], RUL: [-50, 0, -6], RLL: [60, 0, 0], LUA: [22, 0, 40], sword: [10, 0, -45, -35] })],
-    [0.82, lying(4)], [1, lying(5)],
+  clips.push(easedClip(rig, 'Death', 1.8, [
+    [0, REST],
+    [0.14, P({ SP: [-16, 6, 0], CH: [-10, 0, 0], HD: [-22, 0, 0], H: [-6, 0, 0], hy: -0.03, LUA: [30, 0, 30], sword: [14, 20, 30, -30] }), easeOut],
+    [0.34, P({ SP: [8, 0, 0], HD: [10, 0, 0], H: [4, 0, 0], hy: -0.36, LUL: [-30, 0, 4], LLL: [110, 0, 0], RUL: [-80, 0, -6], RLL: [100, 0, 0], LUA: [10, 0, 30], sword: [18, 10, -25, -24] }), easeFall],
+    [0.6, P({ SP: [4, 0, 0], HD: [-10, 0, 0], H: [-48, 0, 0], hy: -0.54, LUL: [-30, 0, 4], LLL: [70, 0, 0], RUL: [-50, 0, -6], RLL: [60, 0, 0], LUA: [22, 0, 40], sword: [10, 0, -45, -35] }), easeInOut],
+    [0.82, lying(4), easeIn], [0.9, { ...lying(4), H: [-86, 0, 0], hy: -0.62 }, easeOut], [1, lying(5), easeInOut],
   ]));
-  return clips;
+  return clips.map(assertFinite);
 }
 
 // ===================================================================================================================
@@ -643,13 +769,15 @@ function bossClips(rig) {
     RUL: [-3, 0, -3], RLL: [6, 0, 0], LUL: [4, 0, 3], LLL: [8, 0, 0],
   };
   const P = (o) => ({ ...IDLE, ...o });
+  // Exactly what Idle shows at phase 0. Without C1 / C2 a neutral key takes the lean-derived cape and pops against Idle.
+  const REST = P({ C1: [4, 0, 0], C2: [8, 0, 0] });
   const clips = [];
 
-  clips.push(makeClip(rig, 'Idle', 2.6, cycle(8, (f) => {
+  clips.push(makeClip(rig, 'Idle', 2.6, cycle(24, (f) => {
     const b = Math.sin(f);
     return P({ hy: b * 0.01, SP: [4 + b * 1.6, 0, 0], CH: [3 + b * 1.4, 0, 0], HD: [-2 - b, 0, 0], sword: [CARRY[0] + b * 1.2, CARRY[1], CARRY[2] + b * 0.8, CARRY[3], false, CARRY[5]], LUA: [-8 + b * 1.2, 0, 8], C1: [4 + b * 2, 0, 0], C2: [8 + b * 3, 0, 0] });
   })));
-  clips.push(makeClip(rig, 'Walk', 1.1, cycle(12, (f) => {
+  clips.push(makeClip(rig, 'Walk', 1.1, cycle(24, (f) => {
     const kl = 34 * Math.max(0, -Math.sin(f)), kr = 34 * Math.max(0, Math.sin(f));
     return P({
       hy: -0.035 * Math.cos(2 * f), SP: [8, -6 * Math.cos(f), 0], CH: [4, -5 * Math.cos(f), 0], HD: [-6, 0, 0],
@@ -658,7 +786,7 @@ function bossClips(rig) {
       C1: [8 + 4 * Math.sin(2 * f), 0, 0], C2: [14 + 6 * Math.sin(2 * f + 1), 0, 0],
     });
   })));
-  clips.push(makeClip(rig, 'Strafe', 1.2, cycle(12, (f) => P({
+  clips.push(makeClip(rig, 'Strafe', 1.2, cycle(24, (f) => P({
     hy: -0.03 * Math.cos(2 * f), H: [0, -18, 0], SP: [8, 22, 0], CH: [4, 8, 0], HD: [-4, -24, 0],
     LUL: [-10, 0, 12 + 12 * Math.sin(f)], LLL: [10 + 12 * Math.max(0, Math.sin(f)), 0, 0],
     RUL: [-6, 0, -12 + 12 * Math.sin(f + Math.PI)], RLL: [10 + 12 * Math.max(0, -Math.sin(f)), 0, 0],
@@ -685,32 +813,47 @@ function bossClips(rig) {
   };
   THRUST.follow = { ...THRUST.strike, SP: [34, 28, 0], hy: -0.28 };
 
-  for (const [label, set, duration, strikeAt, followAt] of [['Sweep', SWEEP, 0.62, 0.27, 0.45], ['Slam', SLAM, 0.95, 0.56, 0.68], ['Thrust', THRUST, 0.7, 0.39, 0.55]]) {
-    clips.push(makeClip(rig, `Telegraph_${label}`, 0.8, [[0, P({})], [0.75, set.wind], [0.88, { ...set.wind, hy: set.wind.hy - 0.01 }], [1, set.wind]]));
-    clips.push(makeClip(rig, `Attack_${label}`, duration, [[0, set.wind], [strikeAt, set.strike], [followAt, set.follow], [1, set.follow]]));
+  // Extra torso coil during the telegraph hold; the clip still ends exactly on `wind`.
+  SWEEP.coil = { ...SWEEP.wind, SP: [11, -40, 0], CH: [7, -27, 0], hy: -0.145 };
+  SLAM.coil = { ...SLAM.wind, SP: [-23, 0, 0], CH: [-16, 0, 0], hy: 0.015 };
+  THRUST.coil = { ...THRUST.wind, SP: [-12, -30, 0], CH: [-7, -21, 0], hy: -0.165 };
+  // Where every Attack_* comes to rest and where Recovery starts, so any attack hands off without a jump.
+  const SPENT = P({ H: [6, 0, 0], SP: [30, 0, 0], CH: [18, 0, 0], HD: [14, 0, 0], sword: [-8, 8, -18], LUA: [-12, 0, 18], LLA: [-36, 0, 0], hy: -0.14, LUL: [-20, 0, 4], LLL: [38, 0, 0], RUL: [-10, 0, -4], RLL: [38, 0, 0] });
+
+  for (const [label, set, duration, strikeAt, followAt, strikeEase, follow] of [
+    ['Sweep', SWEEP, 0.62, 0.27, 0.57, easeSwing, momentum()],
+    ['Slam', SLAM, 0.95, 0.56, 0.76, easeChop, momentum({ blade: 0.4 })],
+    ['Thrust', THRUST, 0.7, 0.39, 0.62, easeSwing, momentum({ blade: 0.6 })],
+  ]) {
+    clips.push(easedClip(rig, `Telegraph_${label}`, 0.8, [
+      [0, REST], [0.75, set.wind, easeInOut], [0.87, set.coil, easeInOut], [1, set.wind, easeInOut],
+    ]));
+    clips.push(easedClip(rig, `Attack_${label}`, duration, [
+      [0, set.wind], [strikeAt, set.strike, strikeEase], [followAt, set.follow, follow], [1, SPENT, easeInOut],
+    ]));
   }
-  clips.push(makeClip(rig, 'Recovery', 1.0, [
-    [0, { ...SLAM.follow }],
-    [0.2, P({ SP: [32, 0, 0], CH: [20, 0, 0], HD: [16, 0, 0], sword: [-4, 8, -22], hy: -0.2, LUL: [-36, 0, 3], LLL: [40, 0, 0], RUL: [14, 0, -3], RLL: [22, 0, 0] })],
-    [0.6, P({ SP: [26, 0, 0], CH: [16, 0, 0], HD: [12, 0, 0], sword: [-8, 8, -12], hy: -0.12, LUL: [-18, 0, 3], LLL: [24, 0, 0] })],
-    [1, P({})],
+  clips.push(easedClip(rig, 'Recovery', 1.0, [
+    [0, SPENT],
+    [0.25, { ...SPENT, SP: [33, 0, 0], CH: [20, 0, 0], HD: [17, 0, 0], hy: -0.16 }, easeInOut],
+    [0.6, P({ SP: [26, 0, 0], CH: [16, 0, 0], HD: [12, 0, 0], sword: [-8, 8, -12], hy: -0.12, LUL: [-18, 0, 3], LLL: [24, 0, 0] }), hermite(0, 1.6)],
+    [1, REST, hermite(0.6, 0)],
   ]));
   const kneel = (n) => P({ SP: [n, 0, 0], CH: [n * 0.65, 0, 0], HD: [n * 0.75, 0, 0], H: [4, 0, 0], hy: -0.5, LUA: [4, 0, 16], LLA: [-12, 0, 0], sword: [20, 6, -14], LUL: [-82, 0, 3], LLL: [96, 0, 0], RUL: [-28, 0, -3], RLL: [110, 0, 0] });
-  clips.push(makeClip(rig, 'Stagger', 1.2, [
-    [0, P({})],
-    [0.1, P({ SP: [-22, 8, 0], CH: [-14, 6, 0], HD: [-28, 8, 0], H: [-6, 0, 0], hy: -0.06, LUA: [34, 0, 30], sword: [18, 36, 10], LUL: [-16, 0, 3], RUL: [16, 0, -3], LLL: [20, 0, 0] })],
-    [0.26, kneel(40)], [0.85, kneel(38)], [1, P({})],
+  clips.push(easedClip(rig, 'Stagger', 1.2, [
+    [0, REST],
+    [0.1, P({ SP: [-22, 8, 0], CH: [-14, 6, 0], HD: [-28, 8, 0], H: [-6, 0, 0], hy: -0.06, LUA: [34, 0, 30], sword: [18, 36, 10], LUL: [-16, 0, 3], RUL: [16, 0, -3], LLL: [20, 0, 0] }), easeOut],
+    [0.26, kneel(40), easeFall], [0.85, kneel(38), easeInOut], [1, REST, easeInOut],
   ]));
   const prone = (z) => ({ H: [90, 0, 0], hy: -0.9, SP: [0, 0, 0], CH: [0, 0, 0], HD: [-30, 0, 0], LUL: [0, 0, z], LLL: [6, 0, 0], RUL: [0, 0, -z], RLL: [6, 0, 0], LUA: [0, 0, 26], LLA: [0, 0, 0], sword: [0, 0, 90, -26] });
-  clips.push(makeClip(rig, 'Death', 2.4, [
-    [0, P({})],
-    [0.12, P({ SP: [-24, 8, 0], CH: [-14, 0, 0], HD: [-30, 0, 0], H: [-6, 0, 0], hy: -0.06, LUA: [34, 0, 30], sword: [18, 36, 10] })],
-    [0.34, kneel(40)],
-    [0.6, P({ SP: [56, 0, 0], CH: [32, 0, 0], HD: [34, 0, 0], H: [30, 0, 0], hy: -0.62, LUA: [10, 0, 20], sword: [10, 0, 20, -16], LUL: [-90, 0, 3], LLL: [110, 0, 0], RUL: [-30, 0, -3], RLL: [120, 0, 0] })],
-    [0.74, { ...prone(6), H: [62, 0, 0], hy: -0.78, SP: [18, 0, 0], HD: [-10, 0, 0] }],
-    [0.88, prone(6)], [1, prone(7)],
+  clips.push(easedClip(rig, 'Death', 2.4, [
+    [0, REST],
+    [0.12, P({ SP: [-24, 8, 0], CH: [-14, 0, 0], HD: [-30, 0, 0], H: [-6, 0, 0], hy: -0.06, LUA: [34, 0, 30], sword: [18, 36, 10] }), easeOut],
+    [0.34, kneel(40), easeFall],
+    [0.6, P({ SP: [56, 0, 0], CH: [32, 0, 0], HD: [34, 0, 0], H: [30, 0, 0], hy: -0.62, LUA: [10, 0, 20], sword: [-80, 0, 10, -16], LUL: [-90, 0, 3], LLL: [110, 0, 0], RUL: [-30, 0, -3], RLL: [120, 0, 0] }), easeInOut],
+    [0.74, { ...prone(6), H: [62, 0, 0], hy: -0.78, SP: [18, 0, 0], HD: [-10, 0, 0] }, hermite(0, 1.4)],
+    [0.88, prone(6), hermite(1.2, 1.6)], [0.93, { ...prone(6), H: [87, 0, 0], hy: -0.87 }, easeOut], [1, prone(7), easeInOut],
   ]));
-  return clips;
+  return clips.map(assertFinite);
 }
 
 // ===================================================================================================================

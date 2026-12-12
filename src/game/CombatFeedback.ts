@@ -104,6 +104,12 @@ export class CombatFeedback {
         this.stepDistance = 0;
         break;
       case 'hit': {
+        if (e.result.invulnerable) {
+          // Hit the boss while it roars through its phase change: a thin steel tick, no impact.
+          audio.play('deflect');
+          shake.add(0.03);
+          break;
+        }
         if (e.result.dodged) break;
         const armored = e.target.id === boss.id;
         const heavy = e.step.kind === 'heavy';

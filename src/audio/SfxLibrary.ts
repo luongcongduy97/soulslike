@@ -96,6 +96,12 @@ export const SFX_LIBRARY: Record<SfxId, SfxRecipe> = {
     tone(rt, { type: 'sine', from: 120 * p, to: 70 * p, start: t, duration: 0.3, gain: 0.3, attack: 0.01 });
   }),
 
+  deflect: def(0.3, 80, 0.05, (rt, t, p) => {
+    noise(rt, { start: t, duration: 0.03, gain: 0.3, attack: 0.001, filter: { type: 'highpass', from: 3500 * p } });
+    tone(rt, { type: 'triangle', from: 2300 * p, start: t, duration: 0.14, gain: 0.1, attack: 0.001 });
+    tone(rt, { type: 'sine', from: 3450 * p, start: t, duration: 0.1, gain: 0.05, attack: 0.001 });
+  }),
+
   dodgeRoll: def(0.5, 150, 0.05, (rt, t, p) => {
     noise(rt, { start: t, duration: 0.3, gain: 0.35, attack: 0.1, filter: { type: 'bandpass', from: 350 * p, to: 1100 * p, q: 0.8 } });
     noise(rt, { start: t, duration: 0.25, gain: 0.08, attack: 0.08, filter: { type: 'highpass', from: 4500 * p } });
