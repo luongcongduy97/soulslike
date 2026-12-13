@@ -96,6 +96,13 @@ export const SFX_LIBRARY: Record<SfxId, SfxRecipe> = {
     tone(rt, { type: 'sine', from: 120 * p, to: 70 * p, start: t, duration: 0.3, gain: 0.3, attack: 0.01 });
   }),
 
+  // One thump of the low-HP heartbeat (LowHealthVfx plays it twice per beat: lub, then a softer dub).
+  heartbeat: def(0.35, 110, 0.02, (rt, t, p) => {
+    tone(rt, { type: 'sine', from: 70 * p, to: 42 * p, start: t, duration: 0.24, gain: 0.85, attack: 0.006 });
+    tone(rt, { type: 'triangle', from: 140 * p, to: 84 * p, start: t, duration: 0.12, gain: 0.18, attack: 0.004 });
+    noise(rt, { color: 'brown', start: t, duration: 0.14, gain: 0.3, attack: 0.006, filter: { type: 'lowpass', from: 260, to: 90 } });
+  }),
+
   guardBlock: def(0.5, 60, 0.05, (rt, t, p) => {
     noise(rt, { start: t, duration: 0.06, gain: 0.6, attack: 0.001, filter: { type: 'highpass', from: 2800 * p } });
     const partials: ReadonlyArray<readonly [number, number]> = [

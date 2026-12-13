@@ -10,6 +10,7 @@ import { LockOnSystem } from '@/camera/LockOnSystem';
 import { ThirdPersonCamera } from '@/camera/ThirdPersonCamera';
 import { LockOnMarker } from '@/camera/LockOnMarker';
 import { CameraShake } from '@/camera/CameraShake';
+import { CameraFov } from '@/camera/CameraFov';
 import { CombatController } from '@/combat/CombatController';
 import { HitboxVisualizer } from '@/combat/HitboxVisualizer';
 import { TrainingDummy } from '@/entities/TrainingDummy';
@@ -23,10 +24,12 @@ import { BossPhaseVfx } from '@/game/BossPhaseVfx';
 import { PostureVfx } from '@/game/PostureVfx';
 import { BurstWarningVfx } from '@/game/BurstWarningVfx';
 import { RushWarningVfx } from '@/game/RushWarningVfx';
+import { LowHealthVfx } from '@/game/LowHealthVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
 import { GraceAura } from '@/world/GraceAura';
+import { ArenaAtmosphere } from '@/world/ArenaAtmosphere';
 import { BossTrail } from '@/entities/bosses/BossTrail';
 import { audio } from '@/audio';
 import { AudioControls } from '@/ui/AudioControls';
@@ -88,6 +91,8 @@ const engine = await Engine.create();
 const assets = await AssetLoader.create(engine.renderer);
 const { scene, camera, renderer } = engine;
 const physics = await PhysicsWorld.create(scene);
+// Brief FOV kicks (parry, critical riposte, victory) on top of the camera's base FOV.
+const fov = new CameraFov(camera);
 
 scene.background = new THREE.Color(FOG_COLOR);
 scene.fog = new THREE.FogExp2(FOG_COLOR, 0.035);
@@ -239,6 +244,7 @@ const offCombatEvents = combat.onEvent((e) => {
       break;
     case 'parried':
       hud.log(`PARRY! deflected ${e.source.id}`);
+      fov.kick('parry');
       break;
     case 'staminaDenied':
       hud.log(`no stamina for ${e.action}`);
@@ -256,6 +262,7 @@ const offCombatEvents = combat.onEvent((e) => {
       break;
     case 'riposteHit':
       hud.log(`RIPOSTE -${e.result.applied.toFixed(0)}${e.result.killed ? ' KILLED' : ''}`);
+      fov.kick('riposte');
       break;
     case 'flaskStarted':
       hud.log(`Crimson Flask (${e.remaining} left)`);
@@ -318,6 +325,9 @@ boss.onRespawned = () => lockOn.register(boss);
 
 // Sound effects, footsteps and camera shake, driven by combat / boss events.
 const shake = new CameraShake();
+// Arena ash / ember motes (they heat up in phase 2) and the low-HP vignette + heartbeat.
+const atmosphere = new ArenaAtmosphere(scene);
+const lowHealth = new LowHealthVfx({ hud });
 const feedback = new CombatFeedback({ combat, character, boss, listener: camera, shake });
 const hitVfx = new HitVfx({ combat, sparks, flashes, scene, armoredIds: [boss.id] });
 const healVfx = new HealVfx({ combat, sparks, flashes, waves });
@@ -379,6 +389,7 @@ const offBossEvents = boss.onEvent((e) => {
     case 'died':
       hud.log(`${boss.name} defeated`);
       hud.banner('felled');
+      fov.kick('victory');
       break;
     default:
       break;
@@ -409,6 +420,9 @@ const flow = new GameFlow({
     bossTrail?.clear();
     sparks.clear();
     waves.clear();
+    fov.reset();
+    atmosphere.reset();
+    lowHealth.reset();
     if (reason === 'respawn') thirdPerson.snap();
   },
   onRest: () => {
@@ -444,6 +458,9 @@ window.addEventListener('keydown', onDebugKey);
 
 engine.update = (dt) => {
   shake.undo(camera); // every system below sees the un-shaken camera
+  // Real-time FOV kick, applied before anything projects through the camera (lock-on, reticle, render).
+  fov.update(dt);
+  fov.apply(camera);
   if (input.consumePressed('lockOn')) lockOn.toggleLockOn(camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetLeft')) lockOn.cycleTarget(-1, camera, undefined, undefined, hasLineOfSight);
   if (input.consumePressed('targetRight')) lockOn.cycleTarget(1, camera, undefined, undefined, hasLineOfSight);
@@ -495,6 +512,10 @@ engine.update = (dt) => {
   postureVfx.update(dt);
   burstWarning.update(dt);
   rushWarning.update(dt);
+  // Motes cool and sink in phase 1; they warm up during the roar (0.6) and burn at full heat once phase 2 is running.
+  const heat = boss.isAlive ? (boss.state === 'roar' ? 0.6 : boss.phase === 2 ? 1 : 0) : 0;
+  atmosphere.update(dt, character.position, heat);
+  lowHealth.update(dt, combat.hp / combat.maxHp, combat.isAlive && boss.isAlive);
   bossTrail?.update(dt);
   trailStyler.update(dt);
   hitbox.update();
@@ -547,6 +568,8 @@ import.meta.hot?.dispose(() => {
   rushWarning.dispose();
   bossTrail?.dispose();
   graceAura.dispose();
+  atmosphere.dispose();
+  lowHealth.dispose();
   audioControls.destroy();
   bossVfx.dispose();
   bossPhaseVfx.dispose();

@@ -10,6 +10,7 @@ export const SFX_IDS = [
   'postureBreak',
   'riposte',
   'exhausted',
+  'heartbeat',
   'deflect',
   'guardBlock',
   'dodgeRoll',

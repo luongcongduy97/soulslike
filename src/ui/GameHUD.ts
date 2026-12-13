@@ -132,6 +132,7 @@ const STYLE = `
 .gh-flash{position:absolute;inset:0;opacity:0}
 .gh-flash-damage{box-shadow:inset 0 0 160px 50px rgba(190,10,10,.7)}
 .gh-flash-heal{background:radial-gradient(ellipse at center,transparent 45%,rgba(255,190,90,.42) 100%)}
+.gh-lowhp{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,transparent 50%,rgba(110,0,10,.5) 80%,rgba(60,0,6,.88) 100%)}
 .gh-fade{position:absolute;inset:0;background:#000;opacity:0}
 .gh-controls{position:absolute;left:24px;bottom:18px;font-size:13px;text-shadow:0 1px 3px #000}
 .gh-controls-title{opacity:.75;letter-spacing:.08em}
@@ -219,6 +220,7 @@ export class GameHUD {
   private readonly bannerText: HTMLDivElement;
   private readonly damageEl: HTMLDivElement;
   private readonly healEl: HTMLDivElement;
+  private readonly lowHpEl: HTMLDivElement;
   private readonly fadeEl: HTMLDivElement;
   private readonly controlsEl: HTMLDivElement;
   private readonly hpTrailing = new TrailingValue();
@@ -275,6 +277,7 @@ export class GameHUD {
 
     this.promptEl = el('div', 'gh-prompt', this.root);
     this.reticleEl = el('div', 'gh-reticle', this.root);
+    this.lowHpEl = el('div', 'gh-lowhp', this.root);
     this.damageEl = el('div', 'gh-flash gh-flash-damage', this.root);
     this.healEl = el('div', 'gh-flash gh-flash-heal', this.root);
     this.bannerEl = el('div', 'gh-banner', this.root);
@@ -332,6 +335,15 @@ export class GameHUD {
 
   flashHeal(): void {
     this.healFlash = 1;
+  }
+
+  /**
+   * Low-HP edge vignette. `strength` (0..1) is how deep the warning is, `pulse` (0..1) is the current heartbeat
+   * envelope; the overlay breathes between 40% and 100% of its strength. Pass 0 to hide it.
+   */
+  setLowHealth(strength: number, pulse: number): void {
+    const s = clamp01(strength);
+    this.lowHpEl.style.opacity = s <= 0 ? '0' : (s * (0.4 + 0.6 * clamp01(pulse))).toFixed(3);
   }
 
   /** Red shake on the stamina bar: an action was refused for lack of stamina (or the player just ran dry). */
