@@ -50,7 +50,8 @@ const range = (r: readonly [number, number]): number => r[0] + Math.random() * (
  */
 export class ArenaBoss implements Riposteable {
   readonly id: string;
-  readonly config: BossConfig;
+  /** Active tuning. Only `applyConfig` replaces it (difficulty), and only from a calm moment followed by `reset()`. */
+  config: BossConfig;
   /** Capsule centre after the latest fixed step; this is what `Damageable.position` exposes. */
   readonly position = new THREE.Vector3();
   /** Root object (feet at its origin) for `LockOnSystem`. */
@@ -98,7 +99,7 @@ export class ArenaBoss implements Riposteable {
   private burstEmitted = false;
   /** Follow-ups chained off the current attack sequence (phase 2). */
   private chainDepth = 0;
-  private readonly phase2Attacks: Phase2Attacks;
+  private phase2Attacks: Phase2Attacks;
   /** The riposte for the current posture break has landed (one per break). */
   private riposted = false;
   /** Seconds into the stagger at which it ends; cut short when a riposte lands. */
@@ -204,6 +205,16 @@ export class ArenaBoss implements Riposteable {
   onEvent(listener: BossListener): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
+  }
+
+  /**
+   * Swaps in another tuning (a difficulty). The tuned phase-2 copies are rebuilt from it. Call `reset()` right
+   * after, from a calm moment (resting at the grace): HP, posture and the pose all restart from the new numbers.
+   * Keep attack ids, stagger length, move speeds and the roar length unchanged: the rig was fitted to them.
+   */
+  applyConfig(config: BossConfig): void {
+    this.config = config;
+    this.phase2Attacks = buildPhase2Attacks(config);
   }
 
   /** Full reset to the spawn point: full health, intact, idle and un-aggroed. */

@@ -25,6 +25,12 @@ import { PostureVfx } from '@/game/PostureVfx';
 import { BurstWarningVfx } from '@/game/BurstWarningVfx';
 import { RushWarningVfx } from '@/game/RushWarningVfx';
 import { LowHealthVfx } from '@/game/LowHealthVfx';
+import { GameModes } from '@/game/GameModes';
+import { RunStats } from '@/game/RunStats';
+import { buildBossConfig } from '@/ai/BossDifficulty';
+import type { GameDifficulty } from '@/ai/BossDifficulty';
+import { RunSummaryPanel } from '@/ui/RunSummaryPanel';
+import { ModeHud } from '@/ui/ModeHud';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
@@ -328,6 +334,24 @@ const shake = new CameraShake();
 // Arena ash / ember motes (they heat up in phase 2) and the low-HP vignette + heartbeat.
 const atmosphere = new ArenaAtmosphere(scene);
 const lowHealth = new LowHealthVfx({ hud });
+// Mode settings (Inner Warden / practice), the victory summary and the numbers behind it.
+const modes = new GameModes();
+let appliedDifficulty: GameDifficulty = 'standard';
+const summaryPanel = new RunSummaryPanel();
+const runStats = new RunStats({
+  combat,
+  boss,
+  modes,
+  onVictory: (summary) => {
+    const firstClear = !summary.practice && !modes.cleared;
+    if (!summary.practice) modes.markCleared();
+    summaryPanel.show(summary, firstClear ? 'Inner Warden unlocked: press [N] at the Site of Grace' : undefined);
+    hud.log(`clear time ${summary.time.toFixed(1)}s, ${summary.deaths} deaths, ${summary.damageTaken} damage taken`);
+  },
+});
+const offModes = modes.onChange((m) => {
+  hud.log(`mode: ${m.difficulty === 'innerWarden' ? 'Inner Warden' : 'Ashen Warden'}, practice ${m.practice ? 'on' : 'off'}`);
+});
 const feedback = new CombatFeedback({ combat, character, boss, listener: camera, shake });
 const hitVfx = new HitVfx({ combat, sparks, flashes, scene, armoredIds: [boss.id] });
 const healVfx = new HealVfx({ combat, sparks, flashes, waves });
@@ -405,6 +429,12 @@ const flow = new GameFlow({
   hud,
   gracePosition: graceBase,
   onWorldReset: (reason) => {
+    // Mode settings take effect here (rest or respawn): the new boss tuning is in before the boss resets.
+    if (modes.difficulty !== appliedDifficulty) {
+      appliedDifficulty = modes.difficulty;
+      boss.applyConfig(buildBossConfig(appliedDifficulty));
+    }
+    combat.setPractice(modes.practice);
     boss.reset();
     for (const dummy of dummies) dummy.reset();
     lockOn.clear();
@@ -423,6 +453,9 @@ const flow = new GameFlow({
     fov.reset();
     atmosphere.reset();
     lowHealth.reset();
+    runStats.reset();
+    summaryPanel.reset();
+    modeHud.reset();
     if (reason === 'respawn') thirdPerson.snap();
   },
   onRest: () => {
@@ -438,6 +471,20 @@ const flow = new GameFlow({
       color: 0xffd27a,
       hotColor: 0xfff3d0,
     });
+  },
+});
+
+// Grace menu + mode tag. Changing a mode rests the player, which runs the world reset that applies it.
+const modeHud = new ModeHud({
+  onToggleDifficulty: () => {
+    if (!modes.cleared) return false;
+    modes.toggleDifficulty();
+    flow.restAtGrace();
+    return true;
+  },
+  onTogglePractice: () => {
+    modes.togglePractice();
+    flow.restAtGrace();
   },
 });
 
@@ -487,6 +534,7 @@ engine.update = (dt) => {
     boss.fixedUpdate(fixedDt);
     character.fixedUpdate(fixedDt);
   });
+  runStats.update(dt); // events from the fixed steps above have fired: finish a pending victory summary
   character.update(dt, physics.alpha);
   animator.update(dt); // poses the hero (and hand bone) before the sword / trail sample it
   swordRig.update(dt, physics.alpha);
@@ -522,6 +570,8 @@ engine.update = (dt) => {
   flaskProp.update(combat);
   healGlow = Math.max(0, healGlow - dt * 1.8);
   healLight.intensity = 30 * healGlow;
+  summaryPanel.update(dt);
+  modeHud.update({ difficulty: modes.difficulty, practice: modes.practice, innerWardenUnlocked: modes.cleared }, flow.prompt !== null);
   hud.update(
     {
       player: {
@@ -570,6 +620,11 @@ import.meta.hot?.dispose(() => {
   graceAura.dispose();
   atmosphere.dispose();
   lowHealth.dispose();
+  runStats.dispose();
+  summaryPanel.dispose();
+  modeHud.dispose();
+  offModes();
+  modes.dispose();
   audioControls.destroy();
   bossVfx.dispose();
   bossPhaseVfx.dispose();

@@ -26,6 +26,10 @@ const IDENTITY_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 const HURT_PAD = 0.75;
 const MOVE_EPSILON_SQ = 0.01;
 const DEG = Math.PI / 180;
+/** Sparring: seconds without being hit before HP starts to come back, then HP per second; stamina per second. */
+const PRACTICE_HEAL_DELAY = 1.5;
+const PRACTICE_HEAL_RATE = 30;
+const PRACTICE_STAMINA_RATE = 200;
 
 export class CombatController implements Damageable {
   readonly config: CombatConfig;
@@ -61,6 +65,10 @@ export class CombatController implements Damageable {
   private queued: { action: CombatAction; time: number } | null = null;
   /** Stamina hit 0 and has not yet refilled to `exhaustRecoverAt`: every stamina action is locked. */
   private exhausted = false;
+  /** Sparring mode: no death, fast self-refill, endless flasks. Set by `setPractice`; survives `reset()`. */
+  private _practice = false;
+  /** Seconds since the player last took a hit (sparring HP refill waits for it). */
+  private sinceHurt = 0;
   /** A posture-broken target the player could riposte right now (refreshed each fixed step). */
   private riposteCandidate: Riposteable | null = null;
   private riposteTarget: Riposteable | null = null;
@@ -111,6 +119,8 @@ export class CombatController implements Damageable {
   }
 
   get isExhausted(): boolean { return this.exhausted; }
+  /** Sparring mode is on: the player cannot die and refills by itself. */
+  get practice(): boolean { return this._practice; }
   /** Stamina fraction (0..1) the player must refill to before acting again after exhaustion. */
   get staminaRecoverRatio(): number { return this.config.exhaustRecoverAt / this.config.maxStamina; }
   /** True while a posture-broken target is in reach and an attack input would start a critical riposte. */
@@ -166,6 +176,12 @@ export class CombatController implements Damageable {
     if (point) this.aimPoint.set(point.x, point.y, point.z);
   }
 
+  /** Turns sparring on or off. It is a setting, so `reset()` leaves it alone; apply it from a world reset. */
+  setPractice(on: boolean): void {
+    this._practice = on;
+    this.sinceHurt = 0;
+  }
+
   reset(): void {
     this._hp = this.config.maxHp;
     this._stamina = this.config.maxStamina;
@@ -177,6 +193,7 @@ export class CombatController implements Damageable {
     this.stepIndex = -1;
     this.exhausted = false;
     this.staminaDelay = 0;
+    this.sinceHurt = 0;
     this.riposteCandidate = null;
     this.riposteTarget = null;
     this.riposteResolved = false;
@@ -205,6 +222,7 @@ export class CombatController implements Damageable {
     this.processQueue();
     this.detectHitsIfActive();
     this.regenerate(dt);
+    if (this._practice) this.sparringRefill(dt);
     this.writeMotion();
   }
 
@@ -228,6 +246,12 @@ export class CombatController implements Damageable {
 
     result.applied = Math.min(this._hp, Math.max(0, amount));
     this._hp -= result.applied;
+    this.sinceHurt = 0;
+    // Sparring: a hit can hurt and stagger but never kill (HP bottoms out at 1).
+    if (this._practice && this._hp < 1) {
+      result.applied = Math.max(0, result.applied - (1 - this._hp));
+      this._hp = 1;
+    }
     this._poise -= poiseDamage;
     this.poiseDelay = this.config.poiseRegenDelay;
     // Taking a hit also costs stamina in proportion to how hard it hit: a punished player can end up exhausted.
@@ -506,7 +530,7 @@ export class CombatController implements Damageable {
 
   /** Drinking costs a flask charge but no stamina. */
   private startDrink(): void {
-    this._flasks -= 1;
+    if (!this._practice) this._flasks -= 1;
     this.stepIndex = -1;
     this.flaskHealed = false;
     this.setState('drink');
@@ -565,6 +589,17 @@ export class CombatController implements Damageable {
     this.restoreStamina(this.config.parryRefund);
     this.emit({ type: 'parried', source });
     return result;
+  }
+
+  /** Sparring refill: HP creeps back after a calm moment, stamina refills almost at once, flasks never run out. */
+  private sparringRefill(dt: number): void {
+    if (this._state === 'dead') return;
+    this.sinceHurt += dt;
+    if (this.sinceHurt >= PRACTICE_HEAL_DELAY) {
+      this._hp = Math.min(this.config.maxHp, this._hp + PRACTICE_HEAL_RATE * dt);
+    }
+    this.restoreStamina(PRACTICE_STAMINA_RATE * dt);
+    this._flasks = this.config.maxFlasks;
   }
 
   private restoreStamina(amount: number): void {

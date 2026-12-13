@@ -239,8 +239,7 @@ const BONE_KEYS = {
   LUA: 'LeftUpperArm', LLA: 'LeftLowerArm', LH: 'LeftHand',
   RUL: 'RightUpperLeg', RLL: 'RightLowerLeg', RF: 'RightFoot',
   LUL: 'LeftUpperLeg', LLL: 'LeftLowerLeg', LF: 'LeftFoot',
-  C1: 'Cape1', C2: 'Cape2',
-};
+}; // Cape1 / Cape2 are not posed by hand: addCapeMotion simulates them from the finished clips.
 
 /**
  * keys: [[t (0..1), pose]]. A pose maps short bone names to [x, y, z] degrees applied in the bone's own frame
@@ -254,23 +253,13 @@ function makeClip(rig, name, duration, keys) {
   const tracks = [];
   const previous = new Map();
   const tmp = new THREE.Quaternion(), euler = new THREE.Euler();
-  const poseOf = (pose, short) => {
-    if (pose[short]) return pose[short];
-    if (short === 'C1' || short === 'C2') {
-      const lean = (pose.SP?.[0] ?? 0) + (pose.CH?.[0] ?? 0);
-      const flat = Math.abs(pose.H?.[0] ?? 0) > 45;
-      const c1 = flat ? 0 : clamp(6 + lean * 0.6, -10, 40);
-      return short === 'C1' ? [c1, 0, 0] : [flat ? 0 : c1 * 1.4 + 4, 0, 0];
-    }
-    return [0, 0, 0];
-  };
   for (const [short, boneName] of Object.entries(BONE_KEYS)) {
     const bind = rig.bindQuat.get(boneName);
     if (!bind) continue;
     const values = [];
     let active = false;
     for (const [, pose] of keys) {
-      const d = poseOf(pose, short);
+      const d = pose[short] ?? [0, 0, 0];
       if (d.some((n) => n !== 0)) active = true;
       euler.set(rad(d[0]), rad(d[1]), rad(d[2]), 'XYZ');
       tmp.copy(bind).multiply(new THREE.Quaternion().setFromEuler(euler));
@@ -546,14 +535,14 @@ function playerClips(rig) {
     LUL: [-12, 0, 3], LLL: [14, 0, 0], RUL: [8, 0, -3], RLL: [14, 0, 0],
   };
   const P = (o) => ({ ...IDLE, ...o });
-  // Exactly what Idle shows at phase 0. Action clips start and end on this so the cape and left arm don't pop.
-  const REST = P({ LUA: [-10, 0, 2], C1: [5, 0, 0], C2: [9, 0, 0] });
+  // Exactly what Idle shows at phase 0. Action clips start and end on this so nothing pops.
+  const REST = P({ LUA: [-10, 0, 2] });
   const clips = [];
 
   clips.push(makeClip(rig, 'Idle', 2.2, cycle(24, (f) => {
     const b = Math.sin(f);
     return P({ hy: -0.01 + b * 0.006, SP: [5 + b * 1.4, 0, 0], CH: [3 + b * 1.2, 0, 0], HD: [-5 - b * 1.2, 0, 0],
-      LUA: [LEAD.LUA[0] + b * 1.5, 0, 2], sword: [GUARD[0] + b * 1.2, GUARD[1], GUARD[2] + b, GUARD[3], false, GUARD[5]], C1: [5 + b * 1.5, 0, 0], C2: [9 + b * 2.5, 0, 0] });
+      LUA: [LEAD.LUA[0] + b * 1.5, 0, 2], sword: [GUARD[0] + b * 1.2, GUARD[1], GUARD[2] + b, GUARD[3], false, GUARD[5]] });
   })));
 
   const gait = (A, K, lean, arm, bob, elbow) => (f) => {
@@ -565,7 +554,6 @@ function playerClips(rig) {
       RUL: [A * Math.cos(f), 0, -2], RLL: [kr + 4, 0, 0],
       LUA: [LEAD.LUA[0] + arm * Math.cos(f), 0, 2], LLA: [LEAD.LLA[0] - elbow * 0.5, 0, 0],
       sword: [GUARD[0] - arm * 0.15 * Math.cos(f), GUARD[1], GUARD[2] - elbow * 0.1, GUARD[3], false, GUARD[5]],
-      C1: [8 + lean * 1.2 + 4 * Math.sin(2 * f), 0, 0], C2: [14 + lean * 1.8 + 6 * Math.sin(2 * f + 1), 0, 0],
     });
   };
   clips.push(makeClip(rig, 'Walk', 1.0, cycle(24, gait(26, 40, 4, 22, 0.02, 4))));
@@ -769,13 +757,12 @@ function bossClips(rig) {
     RUL: [-3, 0, -3], RLL: [6, 0, 0], LUL: [4, 0, 3], LLL: [8, 0, 0],
   };
   const P = (o) => ({ ...IDLE, ...o });
-  // Exactly what Idle shows at phase 0. Without C1 / C2 a neutral key takes the lean-derived cape and pops against Idle.
-  const REST = P({ C1: [4, 0, 0], C2: [8, 0, 0] });
+  const REST = P({}); // exactly what Idle shows at phase 0
   const clips = [];
 
   clips.push(makeClip(rig, 'Idle', 2.6, cycle(24, (f) => {
     const b = Math.sin(f);
-    return P({ hy: b * 0.01, SP: [4 + b * 1.6, 0, 0], CH: [3 + b * 1.4, 0, 0], HD: [-2 - b, 0, 0], sword: [CARRY[0] + b * 1.2, CARRY[1], CARRY[2] + b * 0.8, CARRY[3], false, CARRY[5]], LUA: [-8 + b * 1.2, 0, 8], C1: [4 + b * 2, 0, 0], C2: [8 + b * 3, 0, 0] });
+    return P({ hy: b * 0.01, SP: [4 + b * 1.6, 0, 0], CH: [3 + b * 1.4, 0, 0], HD: [-2 - b, 0, 0], sword: [CARRY[0] + b * 1.2, CARRY[1], CARRY[2] + b * 0.8, CARRY[3], false, CARRY[5]], LUA: [-8 + b * 1.2, 0, 8] });
   })));
   clips.push(makeClip(rig, 'Walk', 1.1, cycle(24, (f) => {
     const kl = 34 * Math.max(0, -Math.sin(f)), kr = 34 * Math.max(0, Math.sin(f));
@@ -783,14 +770,12 @@ function bossClips(rig) {
       hy: -0.035 * Math.cos(2 * f), SP: [8, -6 * Math.cos(f), 0], CH: [4, -5 * Math.cos(f), 0], HD: [-6, 0, 0],
       LUL: [-24 * Math.cos(f), 0, 3], LLL: [kl + 6, 0, 0], RUL: [24 * Math.cos(f), 0, -3], RLL: [kr + 6, 0, 0],
       LUA: [-8 + 18 * Math.cos(f), 0, 8], sword: [CARRY[0] - 4 * Math.cos(f), CARRY[1], CARRY[2] + 2 * Math.sin(2 * f), CARRY[3], false, CARRY[5]],
-      C1: [8 + 4 * Math.sin(2 * f), 0, 0], C2: [14 + 6 * Math.sin(2 * f + 1), 0, 0],
     });
   })));
   clips.push(makeClip(rig, 'Strafe', 1.2, cycle(24, (f) => P({
     hy: -0.03 * Math.cos(2 * f), H: [0, -18, 0], SP: [8, 22, 0], CH: [4, 8, 0], HD: [-4, -24, 0],
     LUL: [-10, 0, 12 + 12 * Math.sin(f)], LLL: [10 + 12 * Math.max(0, Math.sin(f)), 0, 0],
     RUL: [-6, 0, -12 + 12 * Math.sin(f + Math.PI)], RLL: [10 + 12 * Math.max(0, -Math.sin(f)), 0, 0],
-    C1: [6, 0, 4 * Math.sin(f)], C2: [12, 0, 7 * Math.sin(f + 1)],
   }))));
 
   // Windup / strike / follow-through shared by Telegraph_* and Attack_* so the clips join seamlessly.
@@ -1011,6 +996,370 @@ function buildArena() {
 }
 
 // ===================================================================================================================
+// CAPE - spring-damper simulation of Cape1 / Cape2, run on the finished clips
+// ===================================================================================================================
+// Each cape segment is a point mass on a fixed-length link. It feels gravity, a spring toward its natural drape on the
+// parent, friction against that drape's motion, and air drag from the character's travel. Because the masses live in
+// world space, torso turns, leans and `hy` drops make the cloth lag, carry past and settle by itself. The result is
+// then clamped to joint limits and pushed out of the floor and the legs, and exported as ordinary keyframes.
+const CAPE_DT = 1 / 240; // simulation sub-step (s)
+const CAPE_FPS = 60; // exported keys per second
+const CAPE = {
+  gravity: 9.8,
+  stiffness: [34, 24], // spring toward the drape, per segment (1/s^2)
+  damping: [6.5, 5], // friction (1/s); both segments are under-damped, so they overshoot a little
+  wind: 2.5, // air drag per m/s of travel
+  drape: [16, 14], // natural angle back from the parent (deg)
+  pitch: [[-3, 65], [-15, 45]], // joint limits (deg): negative = toward the body
+  side: 22, // side sway limit (deg)
+  blend: 0.35, // longest ease (s) into the state the next clip starts from
+  maxSpeed: 480, // fastest a cape joint may turn against its parent (deg/s); keeps contacts from snapping the cloth
+  floor: 0.02, // clearance (m)
+};
+const LEG_CAPSULES = [ // [from, to, radius at the player's scale]
+  ['Hips', 'Hips', 0.15],
+  ['LeftUpperLeg', 'LeftLowerLeg', 0.095], ['LeftLowerLeg', 'LeftFoot', 0.08],
+  ['RightUpperLeg', 'RightLowerLeg', 0.095], ['RightLowerLeg', 'RightFoot', 0.08],
+];
+
+/** How fast the game moves the character during a clip (m/s, [sideways, forward]); the clips themselves are in place. */
+const surge = (speed) => (u) => [0, speed * (1 + 0.15 * Math.cos(4 * Math.PI * u))];
+const burst = (speed) => (u) => [0, speed * Math.sin(Math.PI * u)];
+/**
+ * Per clip: `loop`, or `from` (state it starts in) and `to` (state it eases into). States: 'Idle' = Idle at phase 0,
+ * 'spent' = hanging at rest in Recovery's first pose, null = free,
+ * a clip name = whatever that clip ended with. Anything not listed goes from 'Idle' to 'Idle'.
+ */
+const PLAYER_CAPE = {
+  Idle: { loop: true },
+  Walk: { loop: true, travel: surge(1.6) },
+  Run: { loop: true, travel: surge(4.5) },
+  Dodge_Roll: { travel: burst(3.5) },
+  Backstep: { travel: burst(-2.5) },
+  Death: { to: null },
+};
+const BOSS_CAPE = {
+  Idle: { loop: true },
+  Walk: { loop: true, travel: surge(1.4) },
+  Strafe: { loop: true, travel: (u) => [1.1 * Math.sin(2 * Math.PI * u), 0] },
+  ...Object.fromEntries(['Sweep', 'Slam', 'Thrust'].flatMap((l) => [
+    [`Telegraph_${l}`, { to: null }],
+    [`Attack_${l}`, { from: `Telegraph_${l}`, to: 'spent' }],
+  ])),
+  Recovery: { from: 'spent' },
+  Death: { to: null },
+};
+
+/** Everything the simulation needs to know about the model: cape vertices, link lengths, leg colliders. */
+function capeModel(scene, rig) {
+  const bindAt = (name) => rig.byName.get(name).getWorldPosition(new THREE.Vector3());
+  const geometry = scene.getObjectByName('Body').geometry;
+  const { position, skinIndex, skinWeight } = geometry.attributes;
+  const points = new Map();
+  for (let i = 0; i < position.count; i++) {
+    const weights = [0, 1, 2, 3].map((k) => [rig.bones[skinIndex.getComponent(i, k)].name, skinWeight.getComponent(i, k)]).filter(([, w]) => w > 0);
+    if (weights.reduce((sum, [bone, w]) => sum + (bone.startsWith('Cape') ? w : 0), 0) < 0.25) continue;
+    const v = new THREE.Vector3().fromBufferAttribute(position, i);
+    points.set(v.toArray().map((n) => n.toFixed(3)).join(), { y: v.y, z: v.z, parts: weights.map(([bone, w]) => ({ bone, w, offset: v.clone().sub(bindAt(bone)) })) });
+  }
+  const list = [...points.values()].sort((a, b) => a.y - b.y);
+  const hem = list.slice(0, 6);
+  const tip = new THREE.Vector3(0, hem.reduce((s, q) => s + q.y, 0) / hem.length, hem.reduce((s, q) => s + q.z, 0) / hem.length);
+  const links = [rig.byName.get('Cape2').position.clone(), tip.sub(bindAt('Cape2')).setX(0)];
+  return {
+    points: list,
+    anchor: rig.byName.get('Cape1').position.clone(), // in Chest space
+    links,
+    length: links.map((l) => l.length()),
+    lean: links.map((l) => Math.atan2(-l.z, -l.y)), // how far back each link already hangs in the bind pose
+    direction: links.map((l) => l.clone().normalize()),
+    scale: rig.bindPos.get('Hips').y / 0.95,
+  };
+}
+
+/** Poses the skeleton at time t of a clip and returns the parts the cape interacts with. */
+function capeBody(rig, clip) {
+  const tracks = clip.tracks.map((track) => {
+    const [bone, property] = track.name.split('.');
+    return { bone: rig.byName.get(bone), property, interpolant: track.createInterpolant() };
+  });
+  const rest = () => {
+    for (const bone of rig.bones) { bone.quaternion.copy(rig.bindQuat.get(bone.name)); bone.position.copy(rig.bindPos.get(bone.name)); }
+  };
+  const at = (t) => {
+    rest();
+    for (const { bone, property, interpolant } of tracks) bone[property].fromArray(interpolant.evaluate(t));
+    rig.armature.updateMatrixWorld(true);
+    const chest = rig.byName.get('Chest').matrixWorld.clone();
+    const turn = new THREE.Quaternion().setFromRotationMatrix(chest);
+    const legs = LEG_CAPSULES.map(([a, b, r]) => ({
+      line: new THREE.Line3(rig.byName.get(a).getWorldPosition(new THREE.Vector3()), rig.byName.get(b).getWorldPosition(new THREE.Vector3())), r,
+    }));
+    return { chest, turn, legs };
+  };
+  return { at, rest };
+}
+
+/** Joint rotation for a link: `pitch` back from the bind direction, `side` toward +X. */
+function capeQuat(model, i, pitch, side) {
+  const x = new THREE.Vector3(1, 0, 0), lean = model.lean[i];
+  return new THREE.Quaternion().setFromAxisAngle(x, rad(pitch) + lean)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), rad(side)))
+    .multiply(new THREE.Quaternion().setFromAxisAngle(x, -lean));
+}
+
+/** Angles [pitch1, side1, pitch2, side2] to joint positions and frames. */
+function capeChain(model, body, a) {
+  const q1 = capeQuat(model, 0, a[0], a[1]), q2 = capeQuat(model, 1, a[2], a[3]);
+  const start = model.anchor.clone().applyMatrix4(body.chest);
+  const frame1 = body.turn.clone().multiply(q1), frame2 = frame1.clone().multiply(q2);
+  const mid = start.clone().add(model.links[0].clone().applyQuaternion(frame1));
+  const end = mid.clone().add(model.links[1].clone().applyQuaternion(frame2));
+  return { start, frame1, frame2, mid, end };
+}
+
+/** The link's angles when it points along `world` inside `parent`; `previous` keeps the pitch from wrapping around. */
+function capeAngles(model, i, parent, world, previous) {
+  const d = world.clone().applyQuaternion(parent.clone().invert()).normalize();
+  let pitch = deg(Math.atan2(-d.z, -d.y) - model.lean[i]);
+  pitch += 360 * Math.round((previous - pitch) / 360);
+  return [clamp(pitch, ...CAPE.pitch[i]), clamp(deg(Math.asin(clamp(d.x, -1, 1))), -CAPE.side, CAPE.side)];
+}
+
+/** Total depth (m) by which the cloth is under the floor or (unless `legs` is false) inside a leg. */
+function capeDepth(model, body, a, legs = true) {
+  const chain = capeChain(model, body, a);
+  const joints = { Chest: [null, null], Cape1: [chain.start, chain.frame1], Cape2: [chain.mid, chain.frame2] };
+  const p = new THREE.Vector3(), part = new THREE.Vector3(), nearest = new THREE.Vector3();
+  let depth = 0;
+  for (const point of model.points) {
+    p.set(0, 0, 0);
+    for (const { bone, w, offset } of point.parts) {
+      const [origin, frame] = joints[bone];
+      if (origin) part.copy(offset).applyQuaternion(frame).add(origin);
+      else part.copy(offset).applyMatrix4(body.chest);
+      p.addScaledVector(part, w);
+    }
+    depth += Math.max(0, CAPE.floor - p.y);
+    if (legs) for (const { line, r } of body.legs) depth += Math.max(0, r * model.scale - line.closestPointToPoint(p, true, nearest).distanceTo(p));
+  }
+  return depth;
+}
+
+/**
+ * The floor splits the clear shapes of a falling body into "flung out behind" and "lying against the back", with no
+ * way between them. So walk from the against-the-back shape toward the wanted one and stop where the floor is first met:
+ * the cloth is then swept under the body as it drops, instead of being stranded and having to jump across later.
+ */
+function capeReach(model, body, angles) {
+  const height = model.anchor.clone().applyMatrix4(body.chest).y;
+  if (height - model.length[0] - model.length[1] > CAPE.floor) return angles; // can still hang straight: nothing to do
+  if (new THREE.Vector3(0, 0, -1).applyQuaternion(body.turn).y > -0.35) return angles; // only when tipped backward
+  const at = (f) => angles.map((v, i) => (i % 2 ? v : CAPE.pitch[i / 2][0] + (v - CAPE.pitch[i / 2][0]) * f));
+  const inLegs = (a) => capeDepth(model, body, a) - capeDepth(model, body, a, false);
+  const blocked = (f) => capeDepth(model, body, at(f), false) > 0.01;
+  if (blocked(0)) return angles; // no room even against the back: left to capeCollide
+  for (let k = 1; k <= 12; k++) {
+    if (!blocked(k / 12)) continue;
+    let clear = (k - 1) / 12, hit = k / 12;
+    for (let n = 0; n < 5; n++) {
+      const mid = (clear + hit) / 2;
+      if (blocked(mid)) hit = mid;
+      else clear = mid;
+    }
+    return inLegs(at(clear)) > 0.05 ? angles : at(clear); // never trade a floor contact for a leg through the cloth
+  }
+  return angles;
+}
+
+/** Nearest angles (by small steps in the two pitches) that lift the cloth out of the floor and legs. */
+function capeCollide(model, body, angles) {
+  const settle = (from) => {
+    let best = [...from], depth = capeDepth(model, body, best);
+    for (let step = 8; step >= 0.25 && depth > 1e-4;) {
+      let moved = false;
+      for (const [i, sign] of [[0, 1], [0, -1], [2, 1], [2, -1]]) {
+        const next = [...best];
+        next[i] = clamp(next[i] + sign * step, ...CAPE.pitch[i / 2]);
+        const d = capeDepth(model, body, next);
+        if (d < depth - 1e-4) { best = next; depth = d; moved = true; }
+      }
+      if (!moved) step /= 2;
+    }
+    return { best, depth };
+  };
+  let result = settle(angles);
+  if (result.depth > 0.05) {
+    // Still stuck in a folded shape: try from a few simple ones, and take one only if it is clearly better.
+    for (const [first, second] of [[CAPE.drape[0], 0], [0, -CAPE.drape[1]], [30, 0], [60, -10]]) {
+      const other = settle([first, angles[1], second, angles[3]]);
+      if (other.depth < 0.5 * result.depth) result = other;
+    }
+  }
+  if (result.depth > 1e-4) return result.best;
+  // The search moves in coarse steps: come back toward where the cloth wanted to be, so contacts push only as far as needed.
+  let near = 0, far = 1;
+  const toward = (f) => angles.map((v, i) => v + (result.best[i] - v) * f);
+  for (let n = 0; n < 7; n++) {
+    const mid = (near + far) / 2;
+    if (capeDepth(model, body, toward(mid)) > 1e-4) near = mid;
+    else far = mid;
+  }
+  return toward(far);
+}
+
+/**
+ * Runs the cape over `duration` seconds of `body`, starting in `start` = { a, rate }. Returns one angle set per exported
+ * key. `to` = { a, rate } eases the end into that state (matching its speed too).
+ */
+function simulateCape(model, body, duration, start, { travel = () => [0, 0], to = null, clock = (t) => t } = {}) {
+  const keys = Math.max(2, Math.round(duration * CAPE_FPS));
+  const perKey = Math.max(1, Math.ceil(duration / keys / CAPE_DT - 1e-9));
+  const h = duration / keys / perKey;
+  let pose = body.at(clock(0)), angles = [...start.a], chain = capeChain(model, pose, angles);
+  const soon = capeChain(model, body.at(clock(h)), angles.map((v, i) => v + start.rate[i] * h));
+  const pos = [chain.mid.clone(), chain.end.clone()];
+  const vel = [soon.mid.clone().sub(chain.mid).divideScalar(h), soon.end.clone().sub(chain.end).divideScalar(h)];
+  /** Spring targets: each link's natural drape on its parent, as the parent is right now. */
+  const drapeTargets = (body_, frames) => [
+    capeChain(model, body_, [CAPE.drape[0], 0, CAPE.drape[1], 0]).mid,
+    frames.mid.clone().add(model.links[1].clone().applyQuaternion(frames.frame1.clone().multiply(capeQuat(model, 1, CAPE.drape[1], 0)))),
+  ];
+  let home = drapeTargets(pose, chain);
+  const out = [[...angles]];
+  const blend = Math.min(CAPE.blend, 0.45 * duration);
+
+  for (let k = 1; k <= keys * perKey; k++) {
+    const t = k * h;
+    pose = body.at(clock(t));
+    const [vx, vz] = travel(t / duration);
+    const frames = capeChain(model, pose, angles);
+    const targets = drapeTargets(pose, frames), follows = [];
+    for (let i = 0; i < 2; i++) {
+      const follow = (follows[i] = targets[i].clone().sub(home[i]).divideScalar(h));
+      const force = targets[i].clone().sub(pos[i]).multiplyScalar(CAPE.stiffness[i]);
+      force.addScaledVector(vel[i].clone().sub(follow), -CAPE.damping[i]);
+      force.x -= CAPE.wind * vx;
+      force.y -= CAPE.gravity;
+      force.z -= CAPE.wind * vz;
+      vel[i].addScaledVector(force, h);
+      pos[i].addScaledVector(vel[i], h);
+      home[i] = targets[i];
+    }
+    // Links keep their length and the joints stay inside their limits.
+    const next = [...angles];
+    [next[0], next[1]] = capeAngles(model, 0, pose.turn, pos[0].clone().sub(frames.start), angles[0]);
+    const upper = pose.turn.clone().multiply(capeQuat(model, 0, next[0], next[1]));
+    const elbow = frames.start.clone().add(model.links[0].clone().applyQuaternion(upper));
+    [next[2], next[3]] = capeAngles(model, 1, upper, pos[1].clone().sub(elbow), angles[2]);
+    const most = CAPE.maxSpeed * h;
+    angles = capeCollide(model, pose, capeReach(model, pose, next)).map((v, i) => angles[i] + clamp(v - angles[i], -most, most));
+    const origins = [frames.start, null], before = [chain.start, chain.mid]; // `chain` is still the previous step's
+    chain = capeChain(model, pose, angles);
+    origins[1] = chain.mid;
+    for (const [i, joint] of [[0, chain.mid], [1, chain.end]]) {
+      // The link cannot stretch: along its own line, the mass moves exactly with the joint it hangs from.
+      const along = pos[i].clone().sub(origins[i]).normalize();
+      const carried = origins[i].clone().sub(i ? before[1] : before[0]).divideScalar(h);
+      vel[i].addScaledVector(along, -vel[i].clone().sub(carried).dot(along));
+      // Contacts and limits are inelastic: take away the speed that pushed into them, never add the push back as speed.
+      const push = joint.clone().sub(origins[i]).sub(along.multiplyScalar(model.length[i]));
+      if (push.lengthSq() > 1e-12) {
+        push.normalize();
+        const into = vel[i].clone().sub(follows[i]).dot(push);
+        if (into < 0) vel[i].addScaledVector(push, -into);
+      }
+      pos[i].copy(joint);
+    }
+
+    if (k % perKey === 0) {
+      let key = angles;
+      if (to && t > duration - blend) {
+        const u = clamp((t - (duration - blend)) / blend, 0, 1), w = u * u * (3 - 2 * u);
+        // Both ends of this blend are already clear of the body, so it is not re-collided (that could snap).
+        key = k === keys * perKey ? [...to.a] : angles.map((v, i) => v + (to.a[i] + to.rate[i] * (t - duration) - v) * w);
+      }
+      out.push([...key]);
+    }
+  }
+  return out;
+}
+
+const capeState = (samples, duration) => {
+  const last = samples.length - 1, h = duration / last;
+  return { a: samples[last], rate: samples[last].map((v, i) => (v - samples[last - 1][i]) / h) };
+};
+
+/** Simulates the cape over the finished clips and appends Cape1 / Cape2 rotation tracks to each. */
+function addCapeMotion(scene, rig, animations, plan) {
+  scene.updateMatrixWorld(true);
+  const model = capeModel(scene, rig);
+  const clips = new Map(animations.map((clip) => [clip.name, clip]));
+  const still = [0, 0, 0, 0];
+  const hanging = { a: [CAPE.drape[0], 0, CAPE.drape[1], 0], rate: still };
+  const results = new Map(), ends = new Map();
+  /** Where the cape comes to rest if the body holds the pose at time t of a clip. */
+  const settled = (name, t) => { // t = the moment of the clip whose pose is held
+    const samples = simulateCape(model, capeBody(rig, clips.get(name)), 4, hanging, { clock: () => t });
+    return { a: samples[samples.length - 1], rate: still };
+  };
+
+  // Loops first: warm up until one period repeats the next, then close the remaining hair's breadth exactly.
+  for (const clip of animations.filter((c) => plan[c.name]?.loop)) {
+    const body = capeBody(rig, clip), { travel } = plan[clip.name];
+    let state = hanging, samples;
+    for (let pass = 0; pass < 30; pass++) {
+      samples = simulateCape(model, body, clip.duration, state, { travel });
+      const next = capeState(samples, clip.duration);
+      const change = Math.max(...next.a.map((v, i) => Math.abs(v - state.a[i])));
+      state = next;
+      if (pass > 1 && change < 0.02) break;
+    }
+    samples = simulateCape(model, body, clip.duration, state, { travel });
+    const last = samples.length - 1, gap = samples[last].map((v, i) => v - samples[0][i]);
+    results.set(clip.name, samples.map((key, k) => key.map((v, i) => v - (gap[i] * k) / last)));
+  }
+  const idle = results.get('Idle'), period = clips.get('Idle').duration, hIdle = period / (idle.length - 1);
+  const atIdle = { a: idle[0], rate: idle[0].map((_, i) => (idle[1][i] - idle[idle.length - 2][i]) / (2 * hIdle)) };
+  const spent = plan.Recovery ? settled('Recovery', 0) : null;
+
+  const stateFor = (which, clip) => {
+    if (which === null) return null;
+    if (which === 'Idle') return atIdle;
+    if (which === 'spent') return spent;
+    if (!ends.has(which)) throw new Error(`${clip.name}: cape state of ${which} is not simulated yet`);
+    return ends.get(which);
+  };
+  for (const clip of animations) {
+    const { from = 'Idle', to = 'Idle', travel, loop } = plan[clip.name] ?? {};
+    if (!loop) {
+      const samples = simulateCape(model, capeBody(rig, clip), clip.duration, stateFor(from, clip), { travel, to: stateFor(to, clip) });
+      results.set(clip.name, samples);
+      ends.set(clip.name, capeState(samples, clip.duration));
+    }
+  }
+
+  capeBody(rig, animations[0]).rest(); // the exporter writes node transforms, so leave the rig in its bind pose
+  rig.armature.updateMatrixWorld(true);
+  for (const clip of animations) {
+    const samples = results.get(clip.name);
+    const times = samples.map((_, k) => (clip.duration * k) / (samples.length - 1));
+    for (const [i, bone] of [[0, 'Cape1'], [1, 'Cape2']]) {
+      const values = [];
+      let last = null;
+      for (const a of samples) {
+        const q = capeQuat(model, i, a[i * 2], a[i * 2 + 1]);
+        if (last && q.dot(last) < 0) q.set(-q.x, -q.y, -q.z, -q.w);
+        last = q;
+        values.push(q.x, q.y, q.z, q.w);
+      }
+      clip.tracks.push(new THREE.QuaternionKeyframeTrack(`${bone}.quaternion`, times, values));
+    }
+    assertFinite(clip);
+  }
+}
+
+// ===================================================================================================================
 // export + verification
 // ===================================================================================================================
 function exportGLB(root, animations) {
@@ -1058,14 +1407,15 @@ const BOSS_EXPECT = {
 async function main() {
   await mkdir(OUT_DIR, { recursive: true });
   const jobs = [
-    ['player.glb', buildPlayer, PLAYER_EXPECT],
-    ['boss.glb', buildBoss, BOSS_EXPECT],
+    ['player.glb', buildPlayer, PLAYER_EXPECT, PLAYER_CAPE],
+    ['boss.glb', buildBoss, BOSS_EXPECT, BOSS_CAPE],
     ['arena.glb', buildArena, { nodes: ['arena_visual', 'col_floor'], colliders: true }],
   ];
   const only = process.argv.slice(2).map((n) => n.replace(/\.glb$/, ''));
-  for (const [file, build, expect] of jobs) {
+  for (const [file, build, expect, cape] of jobs) {
     if (only.length > 0 && !only.includes(file.replace('.glb', ''))) continue;
-    const { scene, animations } = build();
+    const { scene, rig, animations } = build();
+    if (cape) addCapeMotion(scene, rig, animations, cape);
     const buffer = await exportGLB(scene, animations);
     const { size, clips } = await verify(file, buffer, expect);
     const target = resolve(OUT_DIR, file);

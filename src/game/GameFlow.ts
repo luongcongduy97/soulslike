@@ -98,6 +98,13 @@ export class GameFlow {
     if (available && interact) this.rest();
   }
 
+  /** Rests at the grace right now if its prompt is showing (used by the mode menu). False when it is not available. */
+  restAtGrace(): boolean {
+    if (this.promptText === null || this.restTimer > 0 || this.deathTimer !== null) return false;
+    this.rest();
+    return true;
+  }
+
   dispose(): void {
     this.offDeath();
     this.o.character.inputEnabled = true;
