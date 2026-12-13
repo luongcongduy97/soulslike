@@ -96,6 +96,19 @@ export const SFX_LIBRARY: Record<SfxId, SfxRecipe> = {
     tone(rt, { type: 'sine', from: 120 * p, to: 70 * p, start: t, duration: 0.3, gain: 0.3, attack: 0.01 });
   }),
 
+  guardBlock: def(0.5, 60, 0.05, (rt, t, p) => {
+    noise(rt, { start: t, duration: 0.06, gain: 0.6, attack: 0.001, filter: { type: 'highpass', from: 2800 * p } });
+    const partials: ReadonlyArray<readonly [number, number]> = [
+      [1, 0.2],
+      [2.76, 0.12],
+      [5.4, 0.07],
+    ];
+    partials.forEach(([ratio, gain], i) => {
+      tone(rt, { type: 'sine', from: 900 * p * ratio, start: t, duration: 0.4 - i * 0.08, gain, attack: 0.001 });
+    });
+    tone(rt, { type: 'sine', from: 130 * p, to: 60 * p, start: t, duration: 0.15, gain: 0.5, attack: 0.002 });
+  }),
+
   deflect: def(0.3, 80, 0.05, (rt, t, p) => {
     noise(rt, { start: t, duration: 0.03, gain: 0.3, attack: 0.001, filter: { type: 'highpass', from: 3500 * p } });
     tone(rt, { type: 'triangle', from: 2300 * p, start: t, duration: 0.14, gain: 0.1, attack: 0.001 });

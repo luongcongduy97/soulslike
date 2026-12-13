@@ -115,6 +115,11 @@ export class CombatController implements Damageable {
   get staminaRecoverRatio(): number { return this.config.exhaustRecoverAt / this.config.maxStamina; }
   /** True while a posture-broken target is in reach and an attack input would start a critical riposte. */
   get canRiposte(): boolean { return this.riposteCandidate !== null; }
+  /** An attack is being swung and its hit window has not passed yet (what a guarding boss reacts to). */
+  get isAttacking(): boolean {
+    const step = this.currentStep;
+    return this._state === 'attack' && step !== null && this.attackTime <= step.hitWindow[1] + 0.05;
+  }
   /** Seconds into the current riposte (0 outside it); frozen during hitstop. */
   get riposteTime(): number { return this._state === 'riposte' ? this.stateTime : 0; }
   /** True while a parry would deflect an incoming hit (the tight window, before it has deflected one). */
@@ -683,7 +688,7 @@ export class CombatController implements Damageable {
       const direction = dist > 1e-3
         ? new THREE.Vector3(dx / dist, 0, dz / dist)
         : new THREE.Vector3(Math.sin(this.aimYaw), 0, Math.cos(this.aimYaw));
-      const result = target.applyDamage(step.damage, step.poiseDamage, direction, this);
+      const result = target.applyDamage(step.damage, step.poiseDamage, direction, this, { attackKind: step.kind });
       this.hitSet.add(target.id);
       if (!result.dodged) this.hitstop = Math.max(this.hitstop, step.hitstopDuration);
       this.emit({ type: 'hit', target, result, step });

@@ -55,5 +55,8 @@ export const buildPhase2Attacks = (config: BossConfig): Phase2Attacks => {
     chained.set(base.id, { ...tuned, telegraphTime: chainedTelegraph });
   }
 
+  // Phase-2-only attacks are authored at phase-2 speed already: they join the pool as they are, and never chain.
+  for (const extra of p.extraAttacks) standard.set(extra.id, extra);
+
   return { standard, chained };
 };

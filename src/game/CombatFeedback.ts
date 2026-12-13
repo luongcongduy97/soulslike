@@ -110,6 +110,12 @@ export class CombatFeedback {
           shake.add(0.03);
           break;
         }
+        if (e.result.blocked) {
+          // The boss's guard took it: bright steel, and only a little of the hit's weight.
+          audio.play('guardBlock');
+          shake.add(0.1);
+          break;
+        }
         if (e.result.dodged) break;
         const armored = e.target.id === boss.id;
         const heavy = e.step.kind === 'heavy';
@@ -227,19 +233,26 @@ export class CombatFeedback {
           'bossTelegraph',
           boss.position,
           1,
-          (e.attack.id === 'slam' ? 0.85 : e.attack.id === 'thrust' ? 1.1 : 1) * (boss.phase === 2 ? 0.92 : 1),
+          (e.attack.id === 'rushslam' ? 0.7 : e.attack.id === 'slam' ? 0.85 : e.attack.id === 'thrust' ? 1.1 : 1)
+            * (boss.phase === 2 ? 0.92 : 1),
         );
+        // The rush-slam winds up under a second, lower growl: a distinct audio cue for the one move that crosses the arena.
+        if (e.attack.id === 'rushslam') this.playAt('bossRoar', boss.position, 0.55, 1.25);
         break;
       case 'attackStarted': {
         const attack = e.attack;
-        const pitch = (attack.id === 'thrust' ? 0.8 : attack.id === 'slam' ? 0.55 : 0.65) * (boss.phase === 2 ? 0.92 : 1);
+        const pitch = (attack.id === 'thrust' ? 0.8 : attack.id === 'rushslam' ? 0.5 : attack.id === 'slam' ? 0.55 : 0.65)
+          * (boss.phase === 2 ? 0.92 : 1);
         this.schedule(Math.max(0, attack.swingStart - 0.04) * 1000, () => {
           if (boss.state === 'attack') this.playAt('swordSwingHeavy', boss.position, 1.3, pitch);
         });
         break;
       }
       case 'strike':
-        if (e.attack.id === 'slam') {
+        if (e.attack.id === 'rushslam') {
+          this.playAt('bossSlam', e.point, 1.3, 0.8);
+          shake.add(1.0 * this.nearness(e.point));
+        } else if (e.attack.id === 'slam') {
           this.playAt('bossSlam', e.point, 1);
           shake.add((boss.phase === 2 ? 0.8 : 0.6) * this.nearness(e.point));
         } else {
@@ -266,6 +279,16 @@ export class CombatFeedback {
         this.clearTimers();
         this.playAt('stagger', boss.position, 1.1, 0.6);
         shake.add(0.15 * this.nearness(boss.position));
+        break;
+      case 'guardStarted':
+        this.playAt('swordSwingLight', boss.position, 0.5, 0.7);
+        break;
+      case 'guardBlock':
+        // A heavy attack broke the guard: the same glassy crack as a posture break, a little lower.
+        if (e.broken) {
+          this.playAt('postureBreak', boss.position, 1.1, 0.8);
+          shake.add(0.25 * this.nearness(boss.position));
+        }
         break;
       case 'postureBroken':
         // The cue that the boss is open: a glassy crack over the stagger thud.

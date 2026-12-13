@@ -22,6 +22,7 @@ import { HealVfx } from '@/game/HealVfx';
 import { BossPhaseVfx } from '@/game/BossPhaseVfx';
 import { PostureVfx } from '@/game/PostureVfx';
 import { BurstWarningVfx } from '@/game/BurstWarningVfx';
+import { RushWarningVfx } from '@/game/RushWarningVfx';
 import { FlaskProp } from '@/entities/player/FlaskProp';
 import { SwordRig } from '@/entities/player/SwordRig';
 import { SiteOfGrace } from '@/world/SiteOfGrace';
@@ -306,6 +307,7 @@ const boss = new ArenaBoss(physics, scene, combat, {
   position: new THREE.Vector3(0, 0, 14),
   yaw: Math.PI,
   isFrozen: () => combat.isInHitstop,
+  threat: combat,
   actor: bossActor,
   skin: bossActor ? bossSkin : null,
 });
@@ -339,6 +341,8 @@ const bossVfx = new BossVfx({ boss, sparks, flashes, waves, scene, isFrozen: () 
 const postureVfx = new PostureVfx({ combat, boss, sparks, flashes, waves, scene });
 // Ground warning for the phase-2 burst's blast radius: fills during the roar, flashes when it goes off.
 const burstWarning = new BurstWarningVfx({ boss, scene });
+// Ground lane and landing zone for the phase-2 rush-slam, filled during its wind-up.
+const rushWarning = new RushWarningVfx({ boss, scene });
 
 const offBossEvents = boss.onEvent((e) => {
   switch (e.type) {
@@ -359,6 +363,12 @@ const offBossEvents = boss.onEvent((e) => {
             ? 'BURST dodged'
             : `BURST hit -${e.result.applied.toFixed(0)}`,
       );
+      break;
+    case 'guardStarted':
+      hud.log('boss raises its guard');
+      break;
+    case 'guardBlock':
+      hud.log(e.broken ? 'GUARD BROKEN' : `blocked (${e.kind})`);
       break;
     case 'phaseTransition':
       hud.log('BOSS ENRAGED - PHASE 2');
@@ -393,6 +403,7 @@ const flow = new GameFlow({
     healVfx.clear();
     postureVfx.clear();
     burstWarning.clear();
+    rushWarning.clear();
     bossVfx.clear();
     bossPhaseVfx.clear();
     bossTrail?.clear();
@@ -483,6 +494,7 @@ engine.update = (dt) => {
   healVfx.update(dt);
   postureVfx.update(dt);
   burstWarning.update(dt);
+  rushWarning.update(dt);
   bossTrail?.update(dt);
   trailStyler.update(dt);
   hitbox.update();
@@ -510,6 +522,7 @@ engine.update = (dt) => {
             maxPoise: boss.maxPoise,
             broken: boss.postureBroken,
             riposteReady: boss.isRiposteReady,
+            guarding: boss.isGuarding,
           }
         : null,
       reticle: lockOn.indicator,
@@ -531,6 +544,7 @@ import.meta.hot?.dispose(() => {
   healVfx.dispose();
   postureVfx.dispose();
   burstWarning.dispose();
+  rushWarning.dispose();
   bossTrail?.dispose();
   graceAura.dispose();
   audioControls.destroy();

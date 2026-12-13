@@ -111,7 +111,8 @@ export class BossModelRig {
 
   /** Clip variant of an attack. Matched by id because phase 2 swaps in tuned copies of the attack configs. */
   private variantOf(attack: BossAttackConfig): number {
-    return Math.max(0, this.options.attacks.findIndex((a) => a.id === attack.id));
+    const id = attack.animAs ?? attack.id;
+    return Math.max(0, this.options.attacks.findIndex((a) => a.id === id));
   }
 
   private sync(actor: AnimatedActor<BossAnimState>, frame: BossRigFrame): void {

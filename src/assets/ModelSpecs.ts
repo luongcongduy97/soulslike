@@ -209,6 +209,7 @@ export type BossAnimState =
   | 'strafe'
   | 'telegraph'
   | 'attack'
+  | 'guard'
   | 'recovery'
   | 'stagger'
   | 'dead';
@@ -264,6 +265,16 @@ export const BOSS_ANIMATION: AnimationConfig<BossAnimState> = {
       procedural: 'strike',
       fallbackDuration: 0.7,
       windows: [{ name: 'active', start: 0.35, end: 0.6 }],
+    },
+    guard: {
+      // Add a clip named guard / block / defend to boss.glb and it is used; until then the boss holds its idle loop
+      // (the guard is still readable from the steel light, the HUD label and the block sparks).
+      clips: [['guard', 'block', 'defend', 'guard_idle']],
+      loop: true,
+      fade: 0.1,
+      fallbackTo: 'idle',
+      procedural: 'idle',
+      fallbackDuration: 1.2,
     },
     recovery: {
       clips: [['recovery', 'recover', 'idle_tired', 'exhausted', 'attack_end']],

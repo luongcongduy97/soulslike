@@ -19,6 +19,7 @@ export interface BossVfxOptions {
 const EMBER = 0xff7a2a;
 const EMBER_HOT = 0xffd27a;
 const STAGGER_BLUE = 0x9ad0ff;
+const GUARD_STEEL = 0xbcd6ff;
 const DEG = Math.PI / 180;
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -44,6 +45,7 @@ export class BossVfx {
 
   private telegraph: TelegraphState | null = null;
   private staggered = false;
+  private guarding = false;
   private dying: number | null = null;
   private dyingDuration = 2.4;
 
@@ -86,6 +88,7 @@ export class BossVfx {
   clear(): void {
     this.telegraph = null;
     this.staggered = false;
+    this.guarding = false;
     this.dying = null;
     this.gatherAcc = 0;
     this.steamAcc = 0;
@@ -110,7 +113,11 @@ export class BossVfx {
   private onEvent(e: BossEvent): void {
     switch (e.type) {
       case 'telegraph':
-        this.telegraph = { duration: Math.max(e.attack.telegraphTime, 1e-3), slam: e.attack.id === 'slam', elapsed: 0 };
+        this.telegraph = {
+          duration: Math.max(e.attack.telegraphTime, 1e-3),
+          slam: e.attack.id === 'slam' || e.attack.id === 'rushslam',
+          elapsed: 0,
+        };
         this.gatherAcc = 0;
         break;
       case 'attackStarted':
@@ -131,6 +138,15 @@ export class BossVfx {
       case 'recovered':
         this.staggered = false;
         break;
+      case 'guardStarted':
+        this.guarding = true;
+        break;
+      case 'guardEnded':
+        this.guarding = false;
+        break;
+      case 'guardBlock':
+        this.onGuardBlock(e.broken);
+        break;
       case 'died':
         this.telegraph = null;
         this.staggered = false;
@@ -147,13 +163,13 @@ export class BossVfx {
   private onStrike(attack: BossAttackConfig, point: THREE.Vector3): void {
     const shape = attack.shape;
     const aim = this.o.boss.facingYaw;
-    if (shape.kind === 'circle') this.slamEffect(point, shape.radius);
+    if (shape.kind === 'circle') this.slamEffect(point, shape.radius, attack.id === 'rushslam');
     else if (shape.kind === 'arc') this.arcEffect(aim, shape.range, shape.arcDegrees);
     else this.lineEffect(aim, shape.length);
   }
 
   /** Overhead slam: double shockwave, ground flash, radial sparks and rising embers. */
-  private slamEffect(point: THREE.Vector3, radius: number): void {
+  private slamEffect(point: THREE.Vector3, radius: number, empowered = false): void {
     const { sparks, flashes, waves } = this.o;
     // Phase 2: a fire slam. `radius` already includes the tuned hit size; the rings, sparks and light grow with it.
     const fire = this.o.boss.phase === 2;
@@ -185,6 +201,25 @@ export class BossVfx {
       gravity: -0.2,
     });
     this.pulseImpact(this.origin, fire ? 125 : 80);
+
+    if (empowered) {
+      // The rush-slam: a wider outer ring, a column of fire and a hotter, longer light pulse.
+      waves.spawn(point, { radius: radius * 4.2, life: 1.6, color: 0xff2a10, intensity: 1.8 });
+      waves.spawn(point, { radius: radius * 0.8, life: 0.25, color: 0xfff0c0, intensity: 4.5 });
+      flashes.spawn(this.origin, { size: 4.6, life: 0.3, color: 0xffd9a0, intensity: 5.5 });
+      sparks.burst(this.origin, UP, {
+        count: 60,
+        speed: [5, 13],
+        spread: 0.5,
+        life: [0.5, 1.1],
+        thickness: 0.03,
+        color: 0xff5a1a,
+        hotColor: 0xfff0d0,
+        intensity: 4,
+        gravity: 0.5,
+      });
+      this.pulseImpact(this.origin, 170);
+    }
   }
 
   /** Wide sweep: sparks fanned along the whole arc at ground level. */
@@ -248,6 +283,29 @@ export class BossVfx {
     this.origin.y += 0.9;
     flashes.spawn(this.origin, { size: 1.3, life: 0.14, color: 0xffb060, intensity: 3 });
     this.pulseImpact(this.origin, 34);
+  }
+
+  /** A hit on the raised guard: steel sparks at the blade; a guard break is a bigger burst with a ring. */
+  private onGuardBlock(broken: boolean): void {
+    const { sparks, flashes, waves, boss } = this.o;
+    const feet = boss.object.position;
+    const aim = boss.facingYaw;
+    this.origin.set(feet.x + Math.sin(aim) * 0.9, feet.y + 1.3, feet.z + Math.cos(aim) * 0.9);
+    this.dir.set(-Math.sin(aim) * 0.4, 0.5, -Math.cos(aim) * 0.4);
+    sparks.burst(this.origin, this.dir, {
+      count: broken ? 46 : 16,
+      speed: [3, 9],
+      spread: 1.2,
+      life: [0.15, 0.4],
+      thickness: 0.014,
+      color: GUARD_STEEL,
+      hotColor: 0xffffff,
+      intensity: 4,
+      gravity: 1,
+    });
+    flashes.spawn(this.origin, { size: broken ? 1.7 : 0.8, life: broken ? 0.2 : 0.1, color: 0xe8f4ff, intensity: broken ? 4 : 2.6 });
+    if (broken) waves.spawn(feet, { radius: 2.6, life: 0.4, color: GUARD_STEEL, intensity: 2 });
+    this.pulseImpact(this.origin, broken ? 40 : 16);
   }
 
   private onStagger(): void {
@@ -362,6 +420,9 @@ export class BossVfx {
     } else if (this.staggered) {
       target = 10 * (0.85 + 0.15 * Math.sin(this.clock * 12));
       color = STAGGER_BLUE;
+    } else if (this.guarding) {
+      target = 9 * (0.9 + 0.1 * Math.sin(this.clock * 10));
+      color = GUARD_STEEL;
     }
 
     const rate = target > this.lightLevel ? 16 : 9;

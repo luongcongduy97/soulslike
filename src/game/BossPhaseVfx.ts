@@ -146,7 +146,7 @@ export class BossPhaseVfx {
         this.target = 0.45;
         break;
       case 'phaseBurst':
-        this.onBurst();
+        this.onBurst(e.radius);
         break;
       case 'died':
         this.onDeath();
@@ -159,8 +159,8 @@ export class BossPhaseVfx {
     }
   }
 
-  /** The roar peaks: the core detonates and the boss stays ignited. */
-  private onBurst(): void {
+  /** The roar peaks: the core detonates and the boss stays ignited. `radius` is the blast's real damage radius. */
+  private onBurst(radius: number): void {
     const { sparks, flashes, waves, trail } = this.o;
     this.gathering = false;
     this.target = 1;
@@ -169,9 +169,10 @@ export class BossPhaseVfx {
     trail?.setIgnited(true);
 
     flashes.spawn(this.chest, { size: 4.5, life: 0.4, color: 0xffc27a, intensity: 5 });
-    waves.spawn(this.feet, { radius: 4.5, life: 0.6, color: 0xffb060, intensity: 3.6 });
-    waves.spawn(this.feet, { radius: 8, life: 1.0, color: 0xff6a2a, intensity: 2.4 });
-    waves.spawn(this.feet, { radius: 12, life: 1.5, color: 0xff3a1a, intensity: 1.2 });
+    // The leading ring reaches exactly the damage radius, fast; the two behind it carry on past it.
+    waves.spawn(this.feet, { radius, life: 0.3, color: 0xffb060, intensity: 4.2 });
+    waves.spawn(this.feet, { radius: radius * 1.4, life: 0.9, color: 0xff6a2a, intensity: 2.4 });
+    waves.spawn(this.feet, { radius: radius * 2, life: 1.5, color: 0xff3a1a, intensity: 1.2 });
 
     // A flat ring of fast sparks leaving the core...
     const ring = 28;
@@ -180,7 +181,7 @@ export class BossPhaseVfx {
       this.dir.set(Math.cos(a), 0.08, Math.sin(a));
       sparks.burst(this.chest, this.dir, {
         count: 2,
-        speed: [7, 12],
+        speed: [radius * 1.2, radius * 2],
         spread: 0.12,
         life: [0.35, 0.7],
         thickness: 0.02,

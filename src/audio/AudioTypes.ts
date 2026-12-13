@@ -11,6 +11,7 @@ export const SFX_IDS = [
   'riposte',
   'exhausted',
   'deflect',
+  'guardBlock',
   'dodgeRoll',
   'backstep',
   'footstep',

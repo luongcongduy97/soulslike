@@ -2,9 +2,10 @@
 import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
-import type { Damageable, DamageResult, DamageSource, Riposteable } from '@/combat/CombatTypes';
+import type { AttackIntent, Damageable, DamageResult, DamageSource, HitOptions, Riposteable } from '@/combat/CombatTypes';
 import { createBossConfig } from '@/ai/BossTypes';
 import type { BossAttackConfig, BossConfig, BossEvent, BossPhase, BossState } from '@/ai/BossTypes';
+import type { AttackKind } from '@/combat/CombatTypes';
 import { buildPhase2Attacks } from '@/ai/BossPhase';
 import type { Phase2Attacks } from '@/ai/BossPhase';
 import type { AnimatedActor } from '@/character/AnimatedActor';
@@ -18,6 +19,7 @@ const RADIUS = 0.6;
 const CENTER_OFFSET = 1.4;
 const STOP_PADDING = 0.25;
 const FACING_TOLERANCE = 0.5;
+const DEG = Math.PI / 180;
 /** Seconds a parry shove lasts. */
 const PUSH_DURATION = 0.3;
 
@@ -32,6 +34,8 @@ export interface ArenaBossOptions {
   config?: Partial<BossConfig>;
   /** Return true to freeze the boss (e.g. while the player is in hitstop). */
   isFrozen?: () => boolean;
+  /** What the boss can read about the player's offence; with it, the boss guards against attacks it sees coming. */
+  threat?: AttackIntent;
   /** Loaded boss `.glb` (from `AnimatedActor.tryCreate`). Omit or pass null to keep the procedural rig. */
   actor?: AnimatedActor<BossAnimState> | null;
   /** Enemy materials for the `.glb` (the one whose `remap` the actor was created with). Required with `actor`. */
@@ -106,11 +110,20 @@ export class ArenaBoss implements Riposteable {
   private readonly pushDir = new THREE.Vector3();
   private pushSpeed = 0;
   private pushTimer = 0;
+  /** Reactive guard: seconds until it may guard again, blocked light hits this guard, seconds since the player last swung. */
+  private guardCooldown = 0;
+  private guardHits = 0;
+  private guardIdle = 0;
+  private guardBroken = false;
+  private readonly threat: AttackIntent | undefined;
+  private targetWasAttacking = false;
+  private playerAttackStarted = false;
 
   constructor(physics: PhysicsWorld, scene: THREE.Object3D, target: Damageable, options: ArenaBossOptions) {
     this.physics = physics;
     this.target = target;
     this.isFrozen = options.isFrozen;
+    this.threat = options.threat;
     this.id = options.id ?? 'boss-warden';
     this.config = createBossConfig(options.config);
     this.phase2Attacks = buildPhase2Attacks(this.config);
@@ -166,6 +179,8 @@ export class ArenaBoss implements Riposteable {
   get phase(): BossPhase { return this._phase; }
   /** True during the phase-change roar: nothing damages the boss until it ends. */
   get isInvulnerable(): boolean { return this._state === 'roar'; }
+  /** True while the boss holds its guard up (frontal hits are blocked; heavies and flanking break through). */
+  get isGuarding(): boolean { return this._state === 'guard'; }
   /** 0..1 progress of the roar toward its burst (0 outside the roar, and once the burst has gone off). */
   get burstProgress(): number {
     if (this._state !== 'roar' || this.burstEmitted) return 0;
@@ -208,6 +223,12 @@ export class ArenaBoss implements Riposteable {
     this.pressureStacks = 0;
     this.pressureTimer = 0;
     this.pushTimer = 0;
+    this.guardCooldown = 0;
+    this.guardHits = 0;
+    this.guardIdle = 0;
+    this.guardBroken = false;
+    this.targetWasAttacking = false;
+    this.playerAttackStarted = false;
     this.staggerLimit = this.config.staggerDuration;
     this.verticalSpeed = 0;
     this.velocity.set(0, 0, 0);
@@ -225,7 +246,13 @@ export class ArenaBoss implements Riposteable {
   }
 
   /** Damageable entry point, called by the player's attacks. */
-  applyDamage(amount: number, poiseDamage: number, _hitDirection: THREE.Vector3, _source: DamageSource): DamageResult {
+  applyDamage(
+    amount: number,
+    poiseDamage: number,
+    _hitDirection: THREE.Vector3,
+    source: DamageSource,
+    options?: HitOptions,
+  ): DamageResult {
     const result: DamageResult = { applied: 0, dodged: false, staggered: false, killed: false };
     if (this._state === 'dead') return result;
 
@@ -240,23 +267,35 @@ export class ArenaBoss implements Riposteable {
     if (!this.engaged) this.engage();
 
     const staggered = this._state === 'stagger';
-    // (The phase-change roar never gets this far: it is invulnerable, see above.)
-    const roaring = false;
-    result.applied = Math.min(this._hp, Math.max(0, amount) * (staggered ? this.config.staggerDamageMultiplier : 1));
-    this._hp -= result.applied;
-    this.rig.trigger(staggered ? 1 : 0.7);
+    // While guarding: a frontal light hit is blocked, a frontal heavy breaks the guard, a flanking hit is not stopped
+    // (it lands for full damage, with extra posture pressure). Outside the guard this is null and nothing changes.
+    const g = this.config.guard;
+    const guard = this.guardOutcome(source, options);
+    const hpScale = staggered
+      ? this.config.staggerDamageMultiplier
+      : guard === 'block' ? g.blockDamageScale : guard === 'break' ? g.breakDamageScale : 1;
+    const postureScale = guard === 'block'
+      ? g.blockPostureScale
+      : guard === 'break' ? g.breakPostureScale : guard === 'flank' ? g.flankPostureScale : 1;
 
-    if (!staggered && !roaring) {
-      this._poise -= this.scalePosture(poiseDamage);
+    result.applied = Math.min(this._hp, Math.max(0, amount) * hpScale);
+    this._hp -= result.applied;
+    this.rig.trigger(staggered ? 1 : guard === 'block' ? 0.3 : 0.7);
+    if (guard === 'block') result.blocked = true;
+
+    if (!staggered) {
+      this._poise -= this.scalePosture(poiseDamage) * postureScale;
       this.poiseDelay = this.config.poiseRegenDelay;
     }
 
     if (this._hp <= 0) {
       result.killed = true;
       this.die();
-    } else if (!staggered && !roaring && this._poise <= 0) {
+    } else if (!staggered && this._poise <= 0) {
       result.staggered = true;
       this.enterStagger();
+    } else if (guard === 'block' || guard === 'break') {
+      this.onGuardHit(guard === 'break', options?.attackKind ?? 'light');
     }
 
     if (this._hp > 0 && this._phase === 1 && this._hp <= this.phase2Threshold) this.requestPhase2();
@@ -304,6 +343,10 @@ export class ArenaBoss implements Riposteable {
     this.previous.copy(this.position);
     this.stateTime += dt;
     if (this.pressureTimer > 0) this.pressureTimer -= dt;
+    if (this.guardCooldown > 0) this.guardCooldown -= dt;
+    const attacking = this.threat?.isAttacking ?? false;
+    this.playerAttackStarted = attacking && !this.targetWasAttacking;
+    this.targetWasAttacking = attacking;
     this.velocity.set(0, 0, 0);
 
     if (this._state !== 'dead') {
@@ -346,6 +389,9 @@ export class ArenaBoss implements Riposteable {
       case 'chase':
       case 'strafe':
         this.updateLocomotion(dt);
+        break;
+      case 'guard':
+        this.updateGuard(dt);
         break;
       case 'telegraph':
         this.updateTelegraph(dt);
@@ -399,6 +445,8 @@ export class ArenaBoss implements Riposteable {
     const dist = this.flatDistance();
     this.cooldown -= dt;
 
+    if (this.considerGuard(dist, toTarget)) return;
+
     if (this.cooldown <= 0 && Math.abs(wrapAngle(toTarget - this.yaw)) < FACING_TOLERANCE) {
       const choice = this.pickAttack(dist);
       if (choice) {
@@ -434,9 +482,11 @@ export class ArenaBoss implements Riposteable {
   }
 
   private pickAttack(dist: number): BossAttackConfig | null {
+    // Phase 2 adds its own attacks to the pool (and `reset()` drops back to phase 1, so they leave with it).
+    const pool = this._phase === 2 ? [...this.config.attacks, ...this.config.phase2.extraAttacks] : this.config.attacks;
     let total = 0;
     const weights: number[] = [];
-    for (const a of this.config.attacks) {
+    for (const a of pool) {
       let w = dist >= a.minRange && dist <= a.maxRange ? a.weight : 0;
       if (a.id === this.lastAttackId) w *= 0.35;
       weights.push(w);
@@ -446,18 +496,22 @@ export class ArenaBoss implements Riposteable {
     let roll = Math.random() * total;
     for (let i = 0; i < weights.length; i++) {
       roll -= weights[i] ?? 0;
-      if (roll <= 0) return this.config.attacks[i] ?? null;
+      if (roll <= 0) return pool[i] ?? null;
     }
     return null;
   }
 
   private beginTelegraph(attack: BossAttackConfig): void {
     // Phase 2 swaps in the tuned copy (same id), so the rig, VFX and audio all see the faster recovery and wider slam.
-    this.attack = this._phase === 2 ? (this.phase2Attacks.standard.get(attack.id) ?? attack) : attack;
+    this.startTelegraph(this._phase === 2 ? (this.phase2Attacks.standard.get(attack.id) ?? attack) : attack);
+  }
+
+  private startTelegraph(attack: BossAttackConfig): void {
+    this.attack = attack;
     this.chainDepth = 0;
     this.aimYaw = this.yaw;
     this.setState('telegraph');
-    this.emit({ type: 'telegraph', attack: this.attack, chain: 0 });
+    this.emit({ type: 'telegraph', attack, chain: 0 });
   }
 
   private updateTelegraph(dt: number): void {
@@ -582,6 +636,88 @@ export class ArenaBoss implements Riposteable {
       this.attack = { ...a, recoveryTime: p.parryRecovery };
       this.setState('recovery');
     }
+  }
+
+  // --- Guard ------------------------------------------------------------------
+
+  /** `block` / `break` for a frontal hit on a raised guard, `flank` for one from outside the guard arc, else null. */
+  private guardOutcome(source: DamageSource, options?: HitOptions): 'block' | 'break' | 'flank' | null {
+    if (this._state !== 'guard') return null;
+    const g = this.config.guard;
+    if (this.stateTime < g.raiseTime) return null;
+    const dx = source.position.x - this.position.x;
+    const dz = source.position.z - this.position.z;
+    const frontal = dx * dx + dz * dz < 1e-6
+      || Math.abs(wrapAngle(Math.atan2(dx, dz) - this.yaw)) <= g.arcDegrees * DEG * 0.5;
+    if (!frontal) return 'flank';
+    return options?.attackKind === 'heavy' ? 'break' : 'block';
+  }
+
+  /** Neutral / strafing and a player attack just started in front of it: maybe raise the guard. */
+  private considerGuard(dist: number, toTarget: number): boolean {
+    const g = this.config.guard;
+    if (!this.playerAttackStarted || this.guardCooldown > 0 || !this.target.isAlive) return false;
+    if (dist > g.triggerRange) return false;
+    if (Math.abs(wrapAngle(toTarget - this.yaw)) > g.facingDegrees * DEG) return false;
+    if (Math.random() >= g.chance) return false;
+
+    this.guardHits = 0;
+    this.guardIdle = 0;
+    this.guardBroken = false;
+    this.setState('guard');
+    this.emit({ type: 'guardStarted' });
+    return true;
+  }
+
+  private updateGuard(dt: number): void {
+    const g = this.config.guard;
+    if (!this.target.isAlive) {
+      this.engaged = false;
+      this.setState('idle');
+      return;
+    }
+    // Keeps its front to the player.
+    this.yaw = turnToward(this.yaw, this.yawToTarget(), this.config.turnRate * 1.4 * dt);
+    this.guardIdle = (this.threat?.isAttacking ?? false) ? 0 : this.guardIdle + dt;
+    if (this.stateTime >= g.maxDuration || (this.stateTime >= g.minDuration && this.guardIdle >= g.idleExit)) {
+      this.cooldown = 0.3;
+      this.setState('strafe');
+    }
+  }
+
+  /** A hit landed on the raised guard: a heavy breaks it (the boss is left open), lights add up to a counter swing. */
+  private onGuardHit(broken: boolean, kind: AttackKind): void {
+    this.guardIdle = 0;
+    this.emit({ type: 'guardBlock', broken, kind });
+    if (broken) {
+      this.guardBroken = true;
+      const base = this.config.attacks[0];
+      if (base) {
+        this.attack = { ...base, recoveryTime: this.config.guard.breakRecovery };
+        this.setState('recovery');
+      } else {
+        this.setState('strafe');
+      }
+      return;
+    }
+    this.guardHits += 1;
+    if (this.guardHits >= this.config.guard.counterAfterHits) this.startCounter();
+  }
+
+  /** Reckless light-attack spam into the guard is answered with a quick sweep: still telegraphed, so dodge or parry it. */
+  private startCounter(): void {
+    const base = (this._phase === 2 ? this.phase2Attacks.standard.get('sweep') : undefined)
+      ?? this.config.attacks.find((a) => a.id === 'sweep');
+    if (!base || this.flatDistance() > base.maxRange) return;
+    this.startTelegraph({ ...base, label: 'Counter Sweep', telegraphTime: this.config.guard.counterTelegraph });
+  }
+
+  private onGuardLeft(): void {
+    this.guardCooldown = this.config.guard.cooldown;
+    this.guardHits = 0;
+    this.guardIdle = 0;
+    this.emit({ type: 'guardEnded', broken: this.guardBroken });
+    this.guardBroken = false;
   }
 
   private die(): void {
@@ -787,6 +923,7 @@ export class ArenaBoss implements Riposteable {
     this._state = next;
     this.stateTime = 0;
     this.emit({ type: 'stateChanged', from, to: next });
+    if (from === 'guard') this.onGuardLeft();
   }
 
   private emit(event: BossEvent): void {

@@ -20,12 +20,22 @@ export interface DamageResult {
   parried?: boolean;
   /** The target is momentarily untouchable (the boss's phase-change roar): no damage, `dodged` is also set. */
   invulnerable?: boolean;
+  /** The target's guard absorbed the hit: heavily reduced damage, no stagger. */
+  blocked?: boolean;
 }
 
 /** Extras an attacker can attach to a hit. */
 export interface HitOptions {
   /** Push the victim exactly this far (metres) along the hit direction, whatever state the hit leaves it in. */
   knockbackDistance?: number;
+  /** Which kind of attack this is, so a guarding target can tell a light poke from a guard-breaking heavy. */
+  attackKind?: AttackKind;
+}
+
+/** What a defender can read about its opponent's offence (the player's `CombatController` satisfies it). */
+export interface AttackIntent {
+  /** True from the moment an attack is committed until its hit window has passed. */
+  readonly isAttacking: boolean;
 }
 
 export interface Damageable extends DamageSource {

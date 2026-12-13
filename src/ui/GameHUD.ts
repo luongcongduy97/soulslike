@@ -22,6 +22,8 @@ export interface BossBarState {
   readonly broken?: boolean;
   /** ...and a critical riposte is currently available. */
   readonly riposteReady?: boolean;
+  /** The boss has its guard up. */
+  readonly guarding?: boolean;
 }
 
 /** Normalised screen position, origin top-left (matches `LockOnSystem.indicator`). */
@@ -116,6 +118,7 @@ const STYLE = `
 @keyframes gh-broken{from{box-shadow:0 0 6px rgba(255,236,180,.5)}to{box-shadow:0 0 16px 3px rgba(255,246,210,.95)}}
 .gh-poise-label{margin-top:5px;text-align:center;font-size:13px;letter-spacing:.34em;text-transform:uppercase;color:#f3e3b0;text-shadow:0 0 8px rgba(255,236,180,.8),0 1px 3px #000;opacity:0;transition:opacity .15s}
 .gh-poise-label.gh-on{opacity:1}
+.gh-poise-label.gh-guard{color:#bcd6ff;text-shadow:0 0 8px rgba(160,200,255,.7),0 1px 3px #000}
 .gh-prompt{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);padding:7px 26px;font-size:18px;letter-spacing:.08em;white-space:nowrap;background:linear-gradient(90deg,transparent,rgba(0,0,0,.65) 20%,rgba(0,0,0,.65) 80%,transparent);opacity:0;transition:opacity .25s;text-shadow:0 1px 3px #000}
 .gh-prompt.gh-on{opacity:1}
 .gh-key{display:inline-block;min-width:26px;margin-right:10px;padding:1px 7px;text-align:center;font:600 15px monospace;color:#16110a;background:#e6c27a;border-radius:3px}
@@ -384,8 +387,12 @@ export class GameHUD {
       this.bossPoise.style.width = pct(posture);
       this.bossPoiseTrack.classList.toggle('gh-broken', broken);
       this.bossPoiseTrack.classList.toggle('gh-hot', !broken && posture >= 0.7);
-      this.bossPoiseLabel.classList.toggle('gh-on', broken);
-      this.bossPoiseLabel.textContent = boss.riposteReady === true ? 'Critical open' : 'Posture broken';
+      const guarding = boss.guarding === true && !broken;
+      this.bossPoiseLabel.classList.toggle('gh-on', broken || guarding);
+      this.bossPoiseLabel.classList.toggle('gh-guard', guarding);
+      this.bossPoiseLabel.textContent = broken
+        ? (boss.riposteReady === true ? 'Critical open' : 'Posture broken')
+        : 'Guarding';
     }
     if (visible !== this.bossVisible) {
       this.bossVisible = visible;

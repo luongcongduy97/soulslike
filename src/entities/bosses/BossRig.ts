@@ -27,6 +27,8 @@ const POSE_KEYS = ['rx', 'ry', 'rz', 'px', 'py', 'pz', 'lean', 'twist'] as const
 
 const REST: BossPose = { rx: 0.75, ry: 0.1, rz: 0, px: 0, py: 0, pz: 0, lean: 0.06, twist: 0 };
 const STAGGER_POSE: BossPose = { rx: 1.35, ry: 0.5, rz: 0.3, px: 0, py: -0.1, pz: -0.1, lean: -0.4, twist: 0.2 };
+/** Greatsword held diagonally across the chest. */
+const GUARD_POSE: BossPose = { rx: -0.6, ry: -0.9, rz: 0.9, px: 0.1, py: 0.35, pz: 0.25, lean: 0.12, twist: 0 };
 
 const SWEEP: AttackPoses = {
   windup: { rx: 0.15, ry: -1.7, rz: 0.2, px: -0.25, py: 0.05, pz: -0.1, lean: 0.1, twist: -0.75 },
@@ -267,6 +269,9 @@ export class BossRig {
       // Phase-2 roar: sword hoisted overhead while the armour heats up.
       lerpPose(this.pose, this.pose, (ATTACK_POSES['slam'] ?? SWEEP).windup, 1 - Math.exp(-6 * dt));
       glow = clamp01(frame.stateTime / 2);
+    } else if (state === 'guard') {
+      lerpPose(this.pose, this.pose, GUARD_POSE, 1 - Math.exp(-14 * dt));
+      if (!frame.frozen) this.idleTime += dt;
     } else {
       const goal = state === 'stagger' || state === 'dead' ? STAGGER_POSE : REST;
       lerpPose(this.pose, this.pose, goal, 1 - Math.exp(-8 * dt));
@@ -312,7 +317,7 @@ export class BossRig {
   }
 
   private posesOf(attack: BossAttackConfig): AttackPoses {
-    return ATTACK_POSES[attack.id] ?? SWEEP;
+    return ATTACK_POSES[attack.animAs ?? attack.id] ?? SWEEP;
   }
 
   private windupOf(attack: BossAttackConfig): BossPose {

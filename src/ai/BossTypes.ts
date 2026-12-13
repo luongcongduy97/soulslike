@@ -1,8 +1,9 @@
 // src/ai/BossTypes.ts
 import type * as THREE from 'three/webgpu';
-import type { DamageResult } from '@/combat/CombatTypes';
+import type { AttackKind, DamageResult } from '@/combat/CombatTypes';
 
-export type BossState = 'idle' | 'chase' | 'strafe' | 'telegraph' | 'attack' | 'recovery' | 'roar' | 'stagger' | 'dead';
+export type BossState =
+  | 'idle' | 'chase' | 'strafe' | 'guard' | 'telegraph' | 'attack' | 'recovery' | 'roar' | 'stagger' | 'dead';
 export type BossPhase = 1 | 2;
 
 /** Flat (XZ) hit shapes, all measured from the boss centre along its locked aim direction. */
@@ -35,6 +36,8 @@ export interface BossAttackConfig {
   readonly stepStart: number;
   readonly stepDuration: number;
   readonly shape: BossHitShape;
+  /** Reuse another attack's animation clips / poses (by attack id), so a new attack needs no new clips in `boss.glb`. */
+  readonly animAs?: string;
 }
 
 /** Per-attack tuning applied in phase 2. Omitted fields mean "unchanged". */
@@ -55,6 +58,39 @@ export interface BossBurstConfig {
   readonly knockback: number;
 }
 
+/** Reactive guard: the boss raises its guard when the player commits to an attack in front of it. */
+export interface BossGuardConfig {
+  /** Flat distance within which a starting player attack can make the boss guard. */
+  readonly triggerRange: number;
+  /** Chance (0..1) it actually guards when a player attack starts in range. */
+  readonly chance: number;
+  /** The boss only guards when it is facing the player to within this many degrees. */
+  readonly facingDegrees: number;
+  /** Seconds after raising before blocks count (a quick first strike still lands). */
+  readonly raiseTime: number;
+  readonly minDuration: number;
+  readonly maxDuration: number;
+  /** The guard drops this long after the player stops attacking (once `minDuration` has passed). */
+  readonly idleExit: number;
+  /** Seconds before the boss may guard again. */
+  readonly cooldown: number;
+  /** Front arc (degrees) in which blows are blocked; hits from outside it (flanking) land normally. */
+  readonly arcDegrees: number;
+  /** Blocked light hit: multiplier on HP damage and on posture damage. */
+  readonly blockDamageScale: number;
+  readonly blockPostureScale: number;
+  /** A heavy attack breaks the guard: multipliers on HP and posture damage, then this long open (seconds). */
+  readonly breakDamageScale: number;
+  readonly breakPostureScale: number;
+  readonly breakRecovery: number;
+  /** Posture multiplier on a flanking hit while the boss is guarding. */
+  readonly flankPostureScale: number;
+  /** Blocked light hits in one guard before the boss answers with a counter swing. */
+  readonly counterAfterHits: number;
+  /** Wind-up (seconds) of that counter: short, but it is still telegraphed and can be dodged or parried. */
+  readonly counterTelegraph: number;
+}
+
 export interface BossPhase2Config {
   /** Phase 2 starts when HP falls to this fraction of max HP. */
   readonly hpFraction: number;
@@ -69,6 +105,11 @@ export interface BossPhase2Config {
   /** Floor (seconds) for a chained follow-up's wind-up, so even the quickest link stays readable. */
   readonly minChainTelegraph: number;
   readonly burst: BossBurstConfig;
+  /**
+   * Attacks that exist only in phase 2. They are authored at phase-2 speed (no further scaling) and join the pick
+   * pool when the phase changes; `reset()` returns the boss to phase 1 and with it to the base pool.
+   */
+  readonly extraAttacks: readonly BossAttackConfig[];
   /** Multiplier on every attack's recovery time (below 1 = faster, ~0.82 is 18% faster). */
   readonly recoveryScale: number;
   /** Multiplier on the pause between attacks. */
@@ -135,6 +176,7 @@ export interface BossConfig {
   dissolveDuration: number;
   phase2: BossPhase2Config;
   posture: BossPostureConfig;
+  guard: BossGuardConfig;
   attacks: readonly BossAttackConfig[];
 }
 
@@ -161,6 +203,17 @@ export const DEFAULT_BOSS_CONFIG: BossConfig = {
     hpFraction: 0.5,
     transitionDuration: 2.2,
     burstTime: 1.1,
+    extraAttacks: [
+      {
+        // Closes the gap in a straight rush with the sword raised, then slams it down in a wide fiery burst.
+        // The clips are the slam's (`animAs`), and the strike lands at the same moment of the clip as the slam's.
+        id: 'rushslam', label: 'Ashen Rush-Slam', animAs: 'slam', minRange: 4.5, maxRange: 9, weight: 2.5,
+        telegraphTime: 0.95, duration: 1.1, swingStart: 0.34, swingEnd: 0.52, hitWindow: [0.52, 0.68],
+        recoveryTime: 1.15, damage: 46, poiseDamage: 55,
+        stepSpeed: 18, stepStart: 0.04, stepDuration: 0.46,
+        shape: { kind: 'circle', forward: 2.5, radius: 3.0 },
+      },
+    ],
     attackSpeedScale: 1.18,
     minChainTelegraph: 0.4,
     burst: { radius: 6, damage: 28, poiseDamage: 30, knockback: 3.5 },
@@ -186,6 +239,25 @@ export const DEFAULT_BOSS_CONFIG: BossConfig = {
     parryPostureScale: 0.8,
     parryRecovery: 1.3,
     parryPushback: 7,
+  },
+  guard: {
+    triggerRange: 4.2,
+    chance: 0.55,
+    facingDegrees: 55,
+    raiseTime: 0.15,
+    minDuration: 0.7,
+    maxDuration: 2.0,
+    idleExit: 0.55,
+    cooldown: 3.5,
+    arcDegrees: 120,
+    blockDamageScale: 0.2,
+    blockPostureScale: 0.35,
+    breakDamageScale: 0.6,
+    breakPostureScale: 1.6,
+    breakRecovery: 0.8,
+    flankPostureScale: 1.25,
+    counterAfterHits: 3,
+    counterTelegraph: 0.3,
   },
   attacks: [
     {
@@ -232,6 +304,20 @@ export const createBossConfig = (overrides: Partial<BossConfig> = {}): BossConfi
     throw new Error('BossConfig.phase2 scales must be positive');
   }
   if (p.burst.radius <= 0 || p.burst.damage < 0 || p.burst.knockback < 0) throw new Error('BossConfig.phase2.burst is invalid');
+  const known = new Set(config.attacks.map((a) => a.id));
+  for (const a of p.extraAttacks) {
+    if (known.has(a.id)) throw new Error(`BossConfig.phase2.extraAttacks: "${a.id}" duplicates a base attack`);
+    if (a.hitWindow[0] > a.hitWindow[1] || a.hitWindow[1] > a.duration || a.swingEnd < a.swingStart || a.swingEnd > a.duration) {
+      throw new Error(`Boss attack "${a.id}" has an invalid hit or swing window`);
+    }
+    if (a.animAs !== undefined && !known.has(a.animAs)) {
+      throw new Error(`Boss attack "${a.id}": animAs "${a.animAs}" is not a base attack`);
+    }
+  }
+  const guard = config.guard;
+  if (guard.raiseTime >= guard.minDuration || guard.minDuration > guard.maxDuration || guard.counterAfterHits < 1) {
+    throw new Error('BossConfig.guard timings are invalid');
+  }
   const post = config.posture;
   if (post.riposteMinRemaining + post.riposteReadyAfter >= config.staggerDuration) {
     throw new Error('BossConfig.posture riposte window does not fit inside staggerDuration');
@@ -271,4 +357,9 @@ export type BossEvent =
   | { type: 'parried'; attack: BossAttackConfig; broke: boolean }
   /** A critical riposte landed on the posture-broken boss. */
   | { type: 'riposted'; result: DamageResult }
+  /** The boss raised its guard / dropped it (`broken`: a heavy attack broke through). */
+  | { type: 'guardStarted' }
+  | { type: 'guardEnded'; broken: boolean }
+  /** A frontal player hit landed on the guard: blocked (light) or `broken` (heavy). */
+  | { type: 'guardBlock'; broken: boolean; kind: AttackKind }
   | { type: 'reset' };
